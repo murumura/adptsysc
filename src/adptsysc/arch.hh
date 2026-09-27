@@ -1,8 +1,10 @@
 #pragma once
 #include <sysc/datatypes/fx/sc_fixed.h>
+#include <cstddef>
 #include <concepts>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 namespace adptsysc {
@@ -213,13 +215,13 @@ struct WbcicParams {
   static constexpr std::size_t m = M;
   static constexpr std::size_t k = K;  // CIC stages; Fig. 3(b)'s k = sharpening_k.
   static constexpr std::size_t sharpening_k = K / 2;
-  static constexpr int b = B;
-  static constexpr int input_word_bits = InputW;
-  static constexpr int input_integer_bits = InputI;
-  static constexpr int input_frac_bits = InputW - InputI;
-  static constexpr int fx_word_bits = input_word_bits;  // IO compatibility only.
-  static constexpr int fx_integer_bits = input_integer_bits;
-  static constexpr int fx_frac_bits = input_frac_bits;
+  static constexpr int  b = B;
+  static constexpr int  input_word_bits = InputW;
+  static constexpr int  input_integer_bits = InputI;
+  static constexpr int  input_frac_bits = InputW - InputI;
+  static constexpr int  fx_word_bits = input_word_bits;  // IO compatibility only.
+  static constexpr int  fx_integer_bits = input_integer_bits;
+  static constexpr int  fx_frac_bits = input_frac_bits;
   static constexpr bool fx_signed = true;
 
   static constexpr int cic_full_bits = InputW + static_cast<int>(K * ceil_log2(M));
@@ -232,34 +234,55 @@ struct WbcicParams {
   static constexpr double fs_in_default = 91.392e6;
 };
 
-template <typename E> class WidebandCicTLM;
-template <typename E> class WidebandCicCycle;
+template <typename E> class WidebandCicDecimatorTLM;
+template <typename E> class WidebandCicDecimatorCycle;
 
-struct WidebandCicTLMArch : WbcicParams<16, 12, 16, 4, 0> {
-  static constexpr std::string_view name = "wideband_cic_tlm";
+struct WidebandCicDecimatorTLMArch : WbcicParams<16, 12, 16, 4, 0> {
+  static constexpr std::string_view name = "wideband_cic_decimator_tlm";
   static constexpr bool debug = true;
   using Eval_T = float;
+  static constexpr bool is_interp = false;
+  static constexpr bool is_decim = true;
   using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
-  using Impl_T = WidebandCicTLM<WidebandCicTLMArch>;
+  using Impl_T = WidebandCicDecimatorTLM<WidebandCicDecimatorTLMArch>;
 };
 
-struct WidebandCicCycleArch : WbcicParams<16, 12, 16, 4, 0> {
-  static constexpr std::string_view name = "wideband_cic_cycle";
+struct WidebandCicDecimatorCycleArch : WbcicParams<16, 12, 16, 4, 0> {
+  static constexpr std::string_view name = "wideband_cic_decimator_cycle";
   static constexpr bool debug = true;
   using Eval_T = float;
+  static constexpr bool is_interp = false;
+  static constexpr bool is_decim = true;
   using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
-  using Impl_T = WidebandCicCycle<WidebandCicCycleArch>;
+  using Impl_T = WidebandCicDecimatorCycle<WidebandCicDecimatorCycleArch>;
 };
 
 // Standalone engine test target; does not construct TLM sockets or clocked modules.
-template <typename E> class WbcicEngine;
-struct WbcicEngineArch : WbcicParams<16, 12, 16, 4, 0> {
-  static constexpr std::string_view name = "wideband_cic_engine";
+template <typename E> class WbcicDecimatorEngine;
+template <typename E> class WbcicInterpolatorEngine;
+struct WbcicDecimatorArch : WbcicParams<16, 12, 16, 4, 0> {
+  static constexpr std::string_view name = "wideband_cic_decimator_engine";
   static constexpr bool debug = true;
   using Eval_T = double;
+  static constexpr bool is_interp = false;
+  static constexpr bool is_decim = true;
   using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
-  using Impl_T = WbcicEngine<WbcicEngineArch>;
+  using Impl_T = WbcicDecimatorEngine<WbcicDecimatorArch>;
 };
+
+// Derived 1:M model matched to the Fig. 3(b) decimator convention. One low-rate input call returns M high-rate samples.
+struct WbcicInterpolatorArch : WbcicParams<16, 12, 16, 4, 0> {
+  static constexpr std::string_view name = "wideband_cic_interpolator_engine";
+  static constexpr bool debug = true;
+  static constexpr bool is_interp = true;
+  static constexpr bool is_decim = false;
+  static constexpr double fs_in_default = 5.712e6;
+  static constexpr double fs_out_default = fs_in_default * static_cast<double>(m);
+  using Eval_T = double;
+  using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
+  using Impl_T = WbcicInterpolatorEngine<WbcicInterpolatorArch>;
+};
+
 
 template <typename E> concept support_rdwr_delay   = requires { E::support_rdwr_delay; };
 template <typename E> concept have_impltype        = requires { typename E::Impl_T; };

@@ -42,9 +42,9 @@ template <typename E>
 R2SdfCtrlTLM<E>::R2SdfCtrlTLM(sc_core::sc_module_name name,
                               FFTFlowMode fm,
                               std::size_t fftsz)
-    : sc_core::sc_module(name),
-      flow_mode(fm),
-      fft_size(fftsz) {
+                            : sc_core::sc_module(name),
+                              flow_mode(fm),
+                              fft_size(fftsz) {
   cnt_width = clog2int(this->fft_size);
   nstages   = cnt_width;
   ntwdls    = (nstages > 0) ? (nstages - 1) : 0;
@@ -390,7 +390,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
     throw std::invalid_argument("R2SdfStageTLM input size mismatch");
   }
 
-  auto trace_line = [&](const std::string& s) {
+  auto wbdeci_traceline = [&](const std::string& s) {
     if (tracefile && tracefile->enabled()) {
       tracefile->write_line(s);
     }
@@ -418,7 +418,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
         << " ctrl_mode=" << (ctrl_mode ? 1 : 0)
         << " tw_slot=" << tw_slot
         << " inverse=" << (inverse ? 1 : 0);
-    trace_line(oss.str());
+    wbdeci_traceline(oss.str());
   }
 
   for (std::size_t base = 0; base < fft_size; base += span) {
@@ -426,7 +426,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
       std::ostringstream oss;
       oss << "[STAGE " << stage_idx << "] base=" << base
           << " clear shiftreg";
-      trace_line(oss.str());
+      wbdeci_traceline(oss.str());
     }
 
     shiftreg_clear_tlm();
@@ -441,7 +441,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
           << " base=" << base
           << " i=" << i
           << " in=" << plaincmplx_to_string(pin);
-      trace_line(oss.str());
+      wbdeci_traceline(oss.str());
     }
 
     // process second half
@@ -491,7 +491,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
             << " ctrl_twdl_idx=" << twdl_idx_ctrl
             << " fallback_use_twdl=" << (use_twdl_fallback ? 1 : 0)
             << " fallback_twdl_idx=" << twdl_idx_fallback;
-        trace_line(oss.str());
+        wbdeci_traceline(oss.str());
       }
 
       bool use_twdl = false;
@@ -518,7 +518,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
             << " use_twdl=" << (use_twdl ? 1 : 0)
             << " twdl_idx=" << twdl_idx
             << " tw_source=" << tw_source;
-        trace_line(oss.str());
+        wbdeci_traceline(oss.str());
       }
 
       if (flow_mode == FFTFlowMode::DIT) {
@@ -537,7 +537,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
               << " w=" << stdcmplx_to_string(w)
               << " b_plain=" << plaincmplx_to_string(to_plain(b))
               << " t=" << stdcmplx_to_string(t);
-          trace_line(oss.str());
+          wbdeci_traceline(oss.str());
         }
 
         out[base + i]        = a + t;
@@ -549,7 +549,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
             << " i=" << i
             << " out_lo=" << stdcmplx_to_string(out[base + i])
             << " out_hi=" << stdcmplx_to_string(out[base + half + i]);
-        trace_line(oss.str());
+        wbdeci_traceline(oss.str());
 
       } else {
         const CxT sum  = a + b;
@@ -572,7 +572,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
               << " diff=" << stdcmplx_to_string(diff)
               << " w=" << stdcmplx_to_string(w)
               << " diff_tw=" << stdcmplx_to_string(diff_tw);
-          trace_line(oss.str());
+          wbdeci_traceline(oss.str());
         }
 
         out[base + i]        = sum;
@@ -584,7 +584,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
             << " i=" << i
             << " out_lo=" << stdcmplx_to_string(out[base + i])
             << " out_hi=" << stdcmplx_to_string(out[base + half + i]);
-        trace_line(oss.str());
+        wbdeci_traceline(oss.str());
       }
     }
   }
@@ -592,7 +592,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
   {
     std::ostringstream oss;
     oss << "[STAGE " << stage_idx << "] end";
-    trace_line(oss.str());
+    wbdeci_traceline(oss.str());
   }
 }
 

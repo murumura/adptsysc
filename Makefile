@@ -37,6 +37,12 @@ NUM_CMAKE_JOBS ?= $(njob)
 FFT_FX_TOL ?= 1e-2
 WBCIC_FX_TOL ?= 1e-2
 WBCIC_OUT ?= $(cur_dir)/build/wbcic_testvectors
+WBCIC_OUT_FX ?= $(WBCIC_OUT)/fixed
+WBCIC_TRACE ?= --signal-trace
+WBCIC_PYTHON ?= python3
+WBCIC_M ?= 16
+WBCIC_K ?= 4
+WBCIC_B ?= 0
 
 .PHONY: \
 	build \
@@ -62,6 +68,11 @@ WBCIC_OUT ?= $(cur_dir)/build/wbcic_testvectors
 	build-wbcic-engine \
 	run-wbcic-engine \
 	run-wbcic-engine-fx \
+	run-wbcic-interpolator \
+	run-wbcic-interpolator-fx \
+	plot-wbcic-engine \
+	plot-wbcic-engine-fx \
+	plot-wbcic-response \
 	cmake-format \
 	format \
 	docker-run \
@@ -253,7 +264,8 @@ run-cycle-all: \
 	run-fdaf-cycle
 
 # ============================================================================================
-# WBCIC Fig. 3(b): engine testbench via the normal multi-architecture build
+# WBCIC M:1 and 1:M engine testbenches; all builds use the project CMake target.
+# The decimator testbench exercises both directions and writes both CSV sets.
 # ============================================================================================
 
 build-wbcic-engine:
@@ -270,24 +282,54 @@ build-wbcic-engine:
 run-wbcic-engine: build-wbcic-engine
 	./build/bin/adptsysc \
 		--run-testbench \
-		-e wideband_cic_engine \
-		--signal-trace \
+		-e wideband_cic_decimator_engine \
+		$(WBCIC_TRACE) \
 		--sv-trace \
-		--sv-trace-dir=$(WBCIC_OUT)/sv \
-		--text-output=$(WBCIC_OUT)/output_directory_only \
+		--sv-trace-dir="$(WBCIC_OUT)/sv" \
+		--text-output="$(WBCIC_OUT)/output_directory_only" \
 		--verbose
 
 run-wbcic-engine-fx: build-wbcic-engine
 	./build/bin/adptsysc \
 		--run-testbench \
-		-e wideband_cic_engine \
+		-e wideband_cic_decimator_engine \
 		--fixedpoint-eval \
 		--fixedpoint-tol=$(WBCIC_FX_TOL) \
-		--signal-trace \
+		$(WBCIC_TRACE) \
 		--sv-trace \
-		--sv-trace-dir=$(WBCIC_OUT)/sv \
-		--text-output=$(WBCIC_OUT)/output_directory_only \
+		--sv-trace-dir="$(WBCIC_OUT_FX)/sv" \
+		--text-output="$(WBCIC_OUT_FX)/output_directory_only" \
 		--verbose
+
+run-wbcic-interpolator: build-wbcic-engine
+	./build/bin/adptsysc \
+		--run-testbench \
+		-e wideband_cic_interpolator_engine \
+		$(WBCIC_TRACE) \
+		--text-output="$(WBCIC_OUT)/output_directory_only" \
+		--verbose
+
+run-wbcic-interpolator-fx: build-wbcic-engine
+	./build/bin/adptsysc \
+		--run-testbench \
+		-e wideband_cic_interpolator_engine \
+		--fixedpoint-eval \
+		--fixedpoint-tol=$(WBCIC_FX_TOL) \
+		$(WBCIC_TRACE) \
+		--text-output="$(WBCIC_OUT_FX)/output_directory_only" \
+		--verbose
+
+plot-wbcic-engine: run-wbcic-engine
+	$(WBCIC_PYTHON) ./build/adptplot.py wbcic --directory="$(WBCIC_OUT)" \
+		--m=$(WBCIC_M) --k=$(WBCIC_K) --b=$(WBCIC_B)
+
+plot-wbcic-engine-fx: run-wbcic-engine-fx
+	$(WBCIC_PYTHON) ./build/adptplot.py wbcic --directory="$(WBCIC_OUT_FX)" \
+		--m=$(WBCIC_M) --k=$(WBCIC_K) --b=$(WBCIC_B)
+
+plot-wbcic-response: build-wbcic-engine
+	$(WBCIC_PYTHON) ./build/adptplot.py wbcic --response-only --directory="$(WBCIC_OUT)" \
+		--m=$(WBCIC_M) --k=$(WBCIC_K) --b=$(WBCIC_B)
 
 # ============================================================================================
 # Formatting / Docker / cleanup

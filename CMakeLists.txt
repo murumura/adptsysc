@@ -183,7 +183,8 @@ set(ADPT_TARGETS
   SyscMemoryCycleArch
   R2SdfFFTCycleArch
   OverlapSaveFdafCycleArch
-  WbcicEngineArch
+  WbcicDecimatorArch
+  WbcicInterpolatorArch
 )
 
 list(GET ADPT_TARGETS 0 ADPT_FIRST_TARGET)
@@ -231,6 +232,7 @@ set(ADPT_SOURCES
   src/adptsysc/sysc-r2sdffft-cycle.hh
   src/adptsysc/ovsfdaft-cycle.hh
   src/adptsysc/sysc-wbcic-engine.hh
+
 )
 
 set(ADPT_SOURCES_TEST
@@ -370,11 +372,13 @@ if(NOT ADPT_TESTONLY)
     FEATURE_DEFINE ADPT_ENABLE_FDAF_CYCLE
   )
 
-  # Register this template source for ONE architecture only. Its non-template
-  # wbcic_detail definitions must never be compiled once per other target.
+  # One compiled translation unit owns the shared WBCIC functions. It explicitly instantiates
+  # both engine architectures; compiling it once per architecture would duplicate those symbols.
   adpt_register_template_source(
     src/adptsysc/sysc-wbcic-engine.cc
-    TARGETS WbcicEngineArch
+    TARGETS
+      WbcicDecimatorArch
+      #WbcicInterpolatorArch
     FEATURE_DEFINE ADPT_ENABLE_WBCIC_ENGINE
   )
 endif()
@@ -390,20 +394,26 @@ configure_file(
 # ============================================================================================
 set(ADPT_PLOT_SCRIPT "${CMAKE_SOURCE_DIR}/src/adptsysc/adptplot.py")
 set(ADPT_PLOT_SCRIPT_DST "${CMAKE_BINARY_DIR}/adptplot.py")
+set(ADPT_WBCIC_MODEL "${CMAKE_SOURCE_DIR}/src/adptsysc/wbcic_models.py")
+set(ADPT_WBCIC_MODEL_DST "${CMAKE_BINARY_DIR}/wbcic_models.py")
 
 add_custom_command(
-  OUTPUT "${ADPT_PLOT_SCRIPT_DST}"
+  OUTPUT "${ADPT_PLOT_SCRIPT_DST}" "${ADPT_WBCIC_MODEL_DST}"
   COMMAND
     "${CMAKE_COMMAND}" -E copy_if_different
     "${ADPT_PLOT_SCRIPT}"
     "${ADPT_PLOT_SCRIPT_DST}"
-  DEPENDS "${ADPT_PLOT_SCRIPT}"
-  COMMENT "--[ADPT] Copy adptplot.py to build directory"
+  COMMAND
+    "${CMAKE_COMMAND}" -E copy_if_different
+    "${ADPT_WBCIC_MODEL}"
+    "${ADPT_WBCIC_MODEL_DST}"
+  DEPENDS "${ADPT_PLOT_SCRIPT}" "${ADPT_WBCIC_MODEL}"
+  COMMENT "--[ADPT] Copy adptplot.py and wbcic_models.py to build directory"
 )
 
 add_custom_target(
   adpt_plot_script ALL
-  DEPENDS "${ADPT_PLOT_SCRIPT_DST}"
+  DEPENDS "${ADPT_PLOT_SCRIPT_DST}" "${ADPT_WBCIC_MODEL_DST}"
 )
 
 # ============================================================================================
@@ -456,7 +466,7 @@ target_compile_features(
 )
 
 # PUBLIC propagates the include directory to generated architecture units
-# (including adptsysc-main.cc.WbcicEngineArch.cc) and to the executable.
+# (including adptsysc-main.cc.WbcicDecimatorArch.cc) and to the executable.
 target_link_libraries(adptsysc_lib PUBLIC nlohmann_json::nlohmann_json)
 
 if(NOT ADPT_TESTONLY)

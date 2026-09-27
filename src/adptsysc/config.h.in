@@ -10,4 +10,5 @@
 #cmakedefine01 HAVE_OverlapSaveFdafCycleArch
 
 #cmakedefine01 HAVE_LMSArch
-#cmakedefine01 HAVE_WbcicEngineArch
+#cmakedefine01 HAVE_WbcicDecimatorArch
+#cmakedefine01 HAVE_WbcicInterpolatorArch

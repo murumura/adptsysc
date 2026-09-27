@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 import argparse
+import csv
+from pathlib import Path
+
 import numpy as np
 import matplotlib.pyplot as plt
+
+from wbcic_models import (WbcicParams, compensated_cic_taps, decimate_m_to_1, decimator_taps,
+                          frequency_response, interpolate_1_to_m, interpolator_taps)
 
 def apply_style():
   """Apply ZepolA-like gray theme styling."""
@@ -156,6 +162,113 @@ def zpk_read_meta(path):
         meta[k] = v
   return meta
 
+
+def plot_wbcic_trace(csv_path, out_path, params):
+  """Compare an engine CSV with an independent FIR model, preserving output sample indices."""
+  direction, mode = csv_path.stem.removeprefix("wbcic_").split("_", 1)
+  with csv_path.open(newline="", encoding="utf-8") as source:
+    rows = list(csv.DictReader(source))
+  if not rows:
+    raise ValueError(f"Empty WBCIC trace: {csv_path}")
+
+  if direction == "decimate":
+    inputs = np.asarray([float(row["input"]) for row in rows])
+    valid_rows = [row for row in rows if row["output_valid"] == "1"]
+    reference = decimate_m_to_1(inputs, params)
+  else:
+    inputs = np.asarray([float(row["input"]) for row in rows[::params.m]])
+    valid_rows = rows
+    reference = interpolate_1_to_m(inputs, params)
+
+  indices = np.asarray([int(row["output_index"]) for row in valid_rows])
+  actual = np.asarray([float(row["math_output"]) for row in valid_rows])
+  if len(reference) != len(actual) or not np.array_equal(indices, np.arange(len(actual))):
+    raise ValueError(f"WBCIC output count or indices disagree with Python: {csv_path}")
+
+  error = actual - reference
+  max_error = float(np.max(np.abs(error)))
+  if not np.isfinite(max_error) or max_error > 2e-6:
+    raise ValueError(f"WBCIC math/Python mismatch in {csv_path}: max error={max_error:.3e}")
+
+  apply_style()
+  fig, (signal, residual) = plt.subplots(2, 1, figsize=(10, 6),
+                                        gridspec_kw={"height_ratios": [2.2, 1]})
+  signal.plot(indices, actual, label="SystemC math", color="black")
+  signal.plot(indices, reference, "--", label="Python FIR", color="tab:blue")
+  if all(row.get("fixed_output") for row in valid_rows):
+    fixed = np.asarray([float(row["fixed_output"]) for row in valid_rows])
+    signal.plot(indices, fixed, ":", label="SystemC fixed", color="tab:orange")
+  signal.set(title=f"WBCIC {direction} / {mode}  (M={params.m}, K={params.k}, b={params.b})",
+             ylabel="Output amplitude")
+  signal.legend()
+  residual.plot(indices, error, color="tab:red")
+  residual.set(title=f"SystemC math - Python FIR, max |error|={max_error:.3e}",
+               xlabel="Output sample index", ylabel="Error")
+  fig.tight_layout()
+  out_path.parent.mkdir(parents=True, exist_ok=True)
+  fig.savefig(out_path, dpi=160)
+  plt.close(fig)
+  return max_error
+
+
+def plot_wbcic_response(direction, out_path, params, nfft=131072, frequency_max=2.0):
+  """Plot the high-rate pre-conversion FIR against frequency divided by the low sample rate."""
+  if nfft < len(decimator_taps(params)):
+    raise ValueError("--fft-size must be at least the WBCIC FIR length")
+  if frequency_max <= 0:
+    raise ValueError("--frequency-max must be positive")
+
+  cic = np.ones(1)
+  for _ in range(params.k):
+    cic = np.convolve(cic, np.ones(params.m))
+  cic /= float(params.m ** params.k)
+  compensated = compensated_cic_taps(params)
+  final = decimator_taps(params) if direction == "decimate" else interpolator_taps(params)
+  axis, _ = frequency_response(final, nfft)
+  axis *= params.m  # Decimator: f/fs_out; interpolator: f/fs_in (both low-rate axes).
+
+  apply_style()
+  fig, ax = plt.subplots(figsize=(10, 5.2))
+  for taps, label, color in ((cic, "CIC", "tab:blue"),
+                             (compensated, "Compensated", "tab:orange"),
+                             (final, "Sharpened output", "tab:green")):
+    _, response = frequency_response(taps, nfft)
+    gain = abs(response[0])
+    magnitude_db = 20 * np.log10(np.maximum(abs(response) / gain, 1e-8))
+    ax.plot(axis, magnitude_db, label=label, color=color)
+
+  limit = min(frequency_max, params.m / 2)
+  for image_center in range(1, int(limit) + 1):
+    ax.axvline(image_center, color="gray", linestyle=":", linewidth=0.8)
+  dc_gain_db = 20 * np.log10(abs(np.sum(final)))
+  rate = "fs,out" if direction == "decimate" else "fs,in"
+  band = "alias" if direction == "decimate" else "image"
+  ax.set(xlim=(0, limit), ylim=(-140, 6), xlabel=f"f / {rate} (low-rate frequency axis)",
+         ylabel="Magnitude relative to DC (dB)",
+         title=f"WBCIC {direction} {band} bands: M={params.m}, K={params.k}, b={params.b}; "
+               f"raw DC gain={dc_gain_db:.2f} dB")
+  ax.legend()
+  fig.tight_layout()
+  out_path.parent.mkdir(parents=True, exist_ok=True)
+  fig.savefig(out_path, dpi=160)
+  plt.close(fig)
+
+
+def plot_wbcic(directory, out_dir, params, response_only, nfft, frequency_max):
+  if not response_only:
+    for direction in ("decimate", "interpolate"):
+      for mode in ("impulse", "constant", "multitone", "random"):
+        name = f"wbcic_{direction}_{mode}"
+        csv_path = directory / f"{name}.csv"
+        if not csv_path.is_file():
+          raise FileNotFoundError(f"Missing {csv_path}; run make run-wbcic-engine or use --response-only")
+        max_error = plot_wbcic_trace(csv_path, out_dir / f"{name}.png", params)
+        print(f"PASS {direction}/{mode}: max |SystemC - Python FIR|={max_error:.3e}")
+  for direction in ("decimate", "interpolate"):
+    path = out_dir / f"wbcic_{direction}_frequency.png"
+    plot_wbcic_response(direction, path, params, nfft, frequency_max)
+    print(f"Saved {path}")
+
 def main():
   parser = argparse.ArgumentParser(
     description="DSP plotting tool",
@@ -181,6 +294,17 @@ def main():
   p_zpk.add_argument("--meta", required=True)
   p_zpk.add_argument("--title", default="ZPK")
   p_zpk.add_argument("--out", required=True)
+
+  # WBCIC CSV/FIR comparison and high-rate filter response for both rate directions.
+  p_wbcic = sub.add_parser("wbcic")
+  p_wbcic.add_argument("--directory", type=Path, default=Path("build/wbcic_testvectors"))
+  p_wbcic.add_argument("--out-dir", type=Path)
+  p_wbcic.add_argument("--response-only", action="store_true")
+  p_wbcic.add_argument("--m", type=int, default=16)
+  p_wbcic.add_argument("--k", type=int, default=4)
+  p_wbcic.add_argument("--b", type=int, default=0)
+  p_wbcic.add_argument("--fft-size", type=int, default=131072)
+  p_wbcic.add_argument("--frequency-max", type=float, default=2.0)
 
   args = parser.parse_args()
 
@@ -211,6 +335,11 @@ def main():
         title=title,
         out=args.out
     )
+  elif args.cmd == "wbcic":
+    params = WbcicParams(args.m, args.k, args.b)
+    out_dir = args.out_dir or args.directory / "plots"
+    plot_wbcic(args.directory, out_dir, params, args.response_only,
+               args.fft_size, args.frequency_max)
 
 
 if __name__ == "__main__":

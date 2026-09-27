@@ -10,4 +10,5 @@
 #define HAVE_OverlapSaveFdafCycleArch 1
 
 #define HAVE_LMSArch 0
-#define HAVE_WbcicEngineArch 1
+#define HAVE_WbcicDecimatorArch 1
+#define HAVE_WbcicInterpolatorArch 1

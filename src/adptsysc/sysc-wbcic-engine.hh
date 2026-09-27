@@ -25,38 +25,156 @@ template <typename E> struct Context;
 
 enum class WbcicRounding { truncate_floor, nearest_even, nearest_away };
 
+// Hogenauer/Lyons register-pruning plan for a CONVENTIONAL N-stage CIC
+// decimator, not the complete compensated and sharpened Fig. 3(b) network.
+// Each stage entry is referenced to the same unpruned full-width binary point.
+struct CicPruningPlan {
+  std::size_t stages = 0;
+  std::size_t deci_factor = 0;
+  std::size_t diff_delay = 0;
+
+  unsigned input_width = 0;
+  unsigned output_width = 0;
+  unsigned full_width = 0;
+  unsigned final_truncation = 0;
+
+  // Cumulative number of LSBs removed relative to full_width.
+  std::vector<unsigned> discarded_lsb;
+
+  // Register width at each pruning point.
+  std::vector<unsigned> stage_width;
+
+  // F_j = sqrt(sum_n h_j[n]^2).
+  std::vector<double> error_gain;
+};
+
 // Non-template arithmetic utilities have out-of-line implementations in engine.cc.
 namespace wbcic_detail {
-long double get_epsilon(int b);
-long double get_scale(int b, std::size_t m, std::size_t k);
-sc_dt::sc_fxval quantize_format(sc_dt::sc_fxval value, unsigned width, int integer_bits,
+double get_epsilon(int b);
+double get_scale(int b, std::size_t m, std::size_t k);
+sc_dt::sc_fxval quantize_format(sc_dt::sc_fxval value, 
+                                unsigned width, int integer_bits,
                                 WbcicRounding rounding);
-std::vector<long double> convolve(const std::vector<long double>& a, const std::vector<long double>& b);
-std::vector<long double> compute_fig3b_fir_taps(std::size_t m, std::size_t k, int b);
+std::vector<double> convolve(const std::vector<double>& a, const std::vector<double>& b);
+std::vector<double> compute_fig3b_fir_taps(std::size_t m, std::size_t k, int b);
+
+// Implements the static register-pruning calculation in Lyons' CIC_Word_Truncation.m
+// (Hogenauer 1981). The result is an ANALYSIS PLAN for an ordinary CIC only;
+// it must NOT be mapped directly onto Fig. 3(b)'s shared/upper/post branches.
+// By default, never truncate input samples before integrator 1 (Lyons 2022 note).
+CicPruningPlan compute_cic_static_pruning_plan(
+  std::size_t stages,
+  std::size_t deci_factor,
+  std::size_t diff_delay,
+  unsigned input_width,
+  unsigned output_width,
+  bool preserve_input_precision = true
+);
+
+// Both rate converters use the same compensation coefficients and prototype delay.
+template <typename E, typename Number>
+struct Coefficients {
+  static Number epsilon() { return static_cast<Number>(get_epsilon(E::b)); }
+  static Number a() { return -(Number(4) / epsilon() + Number(2)); }
+  static Number b() { return -epsilon() / Number(4); }
+  static Number scale() { return static_cast<Number>(get_scale(E::b, E::m, E::k)); }
+  static constexpr std::size_t tau() { return E::k * (E::m - 1) / 2 + E::m; }
+  static constexpr std::size_t group_delay() { return 2 * tau() + E::k / 2; }
+};
+
+// Shared fixed-point datapath operations; each direction supplies its own stage-width map.
+template <typename E, typename Config>
+class FixedArithmetic {
+protected:
+  using Value = sc_dt::sc_fxval;
+  using CountT = std::size_t;
+  static constexpr CountT K = E::k;
+
+  struct CompHistory {
+    Value delay1{0};
+    Value delay2{0};
+  };
+
+  Config cfg_state{};
+
+  Value quantize_format(Value value, unsigned width, int integer_bits) const {
+    return wbcic_detail::quantize_format(value, width, integer_bits, cfg_state.rounding);
+  }
+
+  Value quantize(Value value, unsigned bits, unsigned prune = 0) const {
+    const unsigned width = cfg_state.get_effective_width(bits);
+    const int fractional_bits = E::input_frac_bits + 2 * E::scale_shift;
+    // Drop fractional LSBs without reducing the signed integer range.
+    return quantize_format(value, width - prune, static_cast<int>(width) - fractional_bits);
+  }
+
+  Value quantize_input(Value sample) const {
+    return quantize_format(sample, E::input_word_bits, E::input_integer_bits);
+  }
+
+  Value run_integrators(std::array<Value, K>& states, Value sample, const std::array<unsigned, K>& bits,
+                        const std::array<unsigned, K>& prune) const {
+    for (CountT stage = 0; stage < K; ++stage) {
+      states[stage] = quantize(Value(states[stage] + sample), bits[stage], prune[stage]);
+      sample = states[stage];
+    }
+    return sample;
+  }
+
+  Value run_combs(std::array<Value, K>& states, Value sample, const std::array<unsigned, K>& bits,
+                  const std::array<unsigned, K>& prune) const {
+    for (CountT stage = 0; stage < K; ++stage) {
+      const Value previous = states[stage];
+      states[stage] = quantize(sample, bits[stage], prune[stage]);
+      sample = quantize(Value(sample - previous), bits[stage], prune[stage]);
+    }
+    return sample;
+  }
+
+  template <std::size_t N>
+  Value run_delay(std::array<Value, N>& states, CountT& position, Value sample, unsigned bits) const {
+    static_assert(N > 0);
+    const Value previous = states[position];
+    states[position] = quantize(sample, bits);
+    position = (position + 1) % N;
+    return previous;
+  }
+
+  Value run_compensator(CompHistory& state, Value sample, unsigned bits, unsigned prune) const {
+    const Value a(static_cast<double>(Coefficients<E, double>::a()));
+    const Value result = quantize(Value(sample + a * state.delay1 + state.delay2), bits, prune);
+    state.delay2 = state.delay1;
+    state.delay1 = quantize(sample, bits, prune);
+    return result;
+  }
+};
 }  // namespace wbcic_detail
 
-// Values are numerical diagnostics, not registers and not cycle timestamps.
-// A trace row exists for every accepted input sample; low-rate nodes are valid only on output_valid.
-struct WbcicTrace {
+// Numerical diagnostics for the Fig. 3(b) decimator.
+// One trace row per accepted high-rate input sample.
+// Low-rate nodes are valid only when output_valid is true.
+struct WbcicDecimatorTrace {
   std::size_t input_index{0};
   std::size_t output_index{0};
   bool input_valid{false};
   bool output_valid{false};
-  long double input{0};
-  long double shared_integrator{0};
-  long double upper_high_delay{0};
-  long double upper_integrator{0};
-  long double upper_comb{0};
-  long double upper_comp{0};
-  long double upper_scale{0};
-  long double lower_delay{0};
-  long double lower_times_two{0};
-  long double sum{0};
-  long double post_comb{0};
-  long double post_comp{0};
-  long double output{0};
+  double input{0};
+  double shared_integrator{0};
+  double upper_high_delay{0};
+  double upper_integrator{0};
+  double upper_comb{0};
+  double upper_comp{0};
+  double upper_scale{0};
+  double lower_delay{0};
+  double lower_times_two{0};
+  double sum{0};
+  double post_comb{0};
+  double post_comp{0};
+  double output{0};
 };
 
+// Pure C++ stateful DSP primitives. These contain no sc_module, sc_time, or TLM protocol.
+// Arithmetic uses the caller's T. Floating types are mathematical references, not bit-accurate RTL.
 template <typename T, std::size_t Stages>
 class CicIntegrator {
 public:
@@ -141,16 +259,15 @@ private:
   std::size_t position{0};
 };
 
-
 // Paper notation: E::m = M, E::k = K; Fig. 3(b) uses k_fig = K/2.
 // S = B/M^K, B = -2^-b/4, A = -(4/2^-b + 2).
 // Fig. 3(b) as drawn: upper (+), lower (-); equivalent high-rate prototype
 //                 H_fig3b(z) = -z^-k_fig * H_p(z).
 template <typename E>
-class WbcicMathEngine {
+class WbcicDecimatorMathEngine {
 public:
   using Eval_T = typename E::Eval_T;
-  using AccumT = long double;  // Finite precision; validate against independent FIR.
+  using AccumT = double;  // Finite precision; validate against independent FIR.
   using CountT = std::size_t;
 
   static constexpr CountT M = E::m;
@@ -167,18 +284,30 @@ public:
     CountT output_index{0};
   };
 
-  WbcicMathEngine() : upper_comp(get_compensator_a()), post_comp(get_compensator_a()) {
+  WbcicDecimatorMathEngine()
+    : upper_comp(get_compensator_a()), post_comp(get_compensator_a()) {
     reset();
   }
 
-  static AccumT get_epsilon() { return wbcic_detail::get_epsilon(E::b); }
+  static AccumT get_epsilon() { 
+    return wbcic_detail::Coefficients<E, AccumT>::epsilon(); 
+  }
 
-  static AccumT get_compensator_a() { return -(4.0L / get_epsilon() + 2.0L); }
+  static AccumT get_compensator_a() { 
+    return wbcic_detail::Coefficients<E, AccumT>::a(); 
+  }
 
-  static AccumT get_compensator_b() { return -get_epsilon() / 4.0L; }
+  static AccumT get_compensator_b() { 
+    return wbcic_detail::Coefficients<E, AccumT>::b(); 
+  }
 
-  static AccumT get_scale() { return wbcic_detail::get_scale(E::b, M, K); }
-  static constexpr CountT get_tau() { return K * (M - 1) / 2 + M; }
+  static AccumT get_scale() { 
+    return wbcic_detail::Coefficients<E, AccumT>::scale(); 
+  }
+
+  static constexpr CountT get_tau() { 
+    return wbcic_detail::Coefficients<E, AccumT>::tau(); 
+  }
 
   void reset() {
     shared_integrator.reset();
@@ -201,7 +330,7 @@ public:
       return {};
     }
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WbcicMathEngine: non-finite sample");
+      throw std::invalid_argument("WbcicDecimatorMathEngine: non-finite sample");
     }
     const CountT n = input_count_state++;
     const AccumT shared = shared_integrator.step(static_cast<AccumT>(sample));
@@ -242,7 +371,7 @@ public:
     return {true, static_cast<Eval_T>(output), n, output_count_state++};
   }
 
-  const WbcicTrace& get_last_trace() const { return last_trace; }
+  const WbcicDecimatorTrace& get_last_trace() const { return last_trace; }
   CountT get_input_count() const { return input_count_state; }
   CountT get_output_count() const { return output_count_state; }
   CountT get_decimation_phase() const { return phase_state; }
@@ -259,7 +388,7 @@ private:
   CountT input_count_state{0};
   CountT output_count_state{0};
   CountT phase_state{0};
-  WbcicTrace last_trace{};
+  WbcicDecimatorTrace last_trace{};
 };
 
 
@@ -302,7 +431,8 @@ struct WbcicQuantConfig {
   }
 
   void validate() const {
-    if (output_word_bits < 2 || output_word_bits > 256 || output_integer_bits == 0 || output_integer_bits > output_word_bits) {
+    if (output_word_bits < 2 || output_word_bits > 256 || output_integer_bits == 0 ||
+        output_integer_bits > output_word_bits) {
       throw std::invalid_argument("Invalid WBCIC output Q format");
     }
     if (!enabled) return;
@@ -345,21 +475,25 @@ struct WbcicQuantConfig {
 // sc_fix_fast/sc_fxval_fast are deliberately avoided: they use floating-point
 // representation and are not suitable for an exact wide-state fixed reference.
 template <typename E>
-class WbcicFixedEngine {
+class WbcicDecimatorFixedEngine : private wbcic_detail::FixedArithmetic<E, WbcicQuantConfig<E>> {
 public:
+  using FixedOps = wbcic_detail::FixedArithmetic<E, WbcicQuantConfig<E>>;
   using Eval_T = typename E::Eval_T;
   using CountT = std::size_t;
   using Value = sc_dt::sc_fxval;
   using QuantConfig = WbcicQuantConfig<E>;
-  using StepResult = typename WbcicMathEngine<E>::StepResult;
+  using StepResult = typename WbcicDecimatorMathEngine<E>::StepResult;
   static constexpr CountT M = E::m;
   static constexpr CountT K = E::k;
   static constexpr CountT sharp_k = K / 2;
 
-  WbcicFixedEngine() { reset(); }
+  WbcicDecimatorFixedEngine() { reset(); }
 
   void set_quant_config(const QuantConfig& config) {
-    if (get_input_count() != 0) throw std::logic_error("Reset fixed engine before retuning");
+    if (get_input_count() != 0) {
+      throw std::logic_error("Reset fixed engine before retuning");
+    }
+  
     QuantConfig next = config;
     next.enabled = true;
     next.validate();
@@ -392,11 +526,11 @@ public:
       return {};
     }
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WbcicFixedEngine: non-finite input");
+      throw std::invalid_argument("WbcicDecimatorFixedEngine: non-finite input");
     }
     const CountT n = input_count_state++;
     const Value input = cfg_state.quantize_input ? quantize_input(Value(static_cast<double>(sample)))
-                                                 : Value(static_cast<double>(sample));
+                                                  : Value(static_cast<double>(sample));
     const Value shared = run_integrators(shared_integrators, input,
                                           cfg_state.shared_integrator_bits, cfg_state.shared_integrator_prune);
     const Value upper_delayed = run_delay(upper_high_delay, upper_delay_pos, shared, cfg_state.upper_delay_bits);
@@ -415,7 +549,7 @@ public:
     if (!fire) return {};
 
     const Value upper_comb_out = run_combs(upper_combs, upper_high,
-                                           cfg_state.upper_comb_bits, cfg_state.upper_comb_prune);
+                                            cfg_state.upper_comb_bits, cfg_state.upper_comb_prune);
     const Value upper_comp_out = run_compensator(upper_comp, upper_comb_out,
                                                  cfg_state.upper_comp_bits, cfg_state.upper_comp_prune);
     const Value upper = quantize(-(upper_comp_out >> E::scale_shift),
@@ -429,8 +563,7 @@ public:
     Value post = quantize(-(post_comp_out >> E::scale_shift),
                            cfg_state.output_scale_bits, cfg_state.output_scale_prune);
     if (cfg_state.quantize_output) {
-      post = quantize_format(post, cfg_state.output_word_bits,
-                             static_cast<int>(cfg_state.output_integer_bits));
+      post = quantize_format(post, cfg_state.output_word_bits, static_cast<int>(cfg_state.output_integer_bits));
     }
     last_trace.output_valid = true;
     last_trace.upper_comb = upper_comb_out.to_double();
@@ -445,21 +578,26 @@ public:
     return {true, static_cast<Eval_T>(post.to_double()), n, output_count_state++};
   }
 
-  const WbcicTrace& get_last_trace() const { return last_trace; }
+  const WbcicDecimatorTrace& get_last_trace() const { return last_trace; }
 
 private:
-  struct CompHistory {
-    Value delay1{0};
-    Value delay2{0};
-  };
+  using CompHistory = typename FixedOps::CompHistory;
+  using FixedOps::cfg_state;
+  using FixedOps::quantize;
+  using FixedOps::quantize_format;
+  using FixedOps::quantize_input;
+  using FixedOps::run_integrators;
+  using FixedOps::run_combs;
+  using FixedOps::run_delay;
+  using FixedOps::run_compensator;
 
-  QuantConfig cfg_state{};
-  std::array<Value, K> shared_integrators{};
-  std::array<Value, K> upper_integrators{};
-  std::array<Value, sharp_k> upper_high_delay{};
-  std::array<Value, sharp_k + 1> lower_low_delay{};
-  std::array<Value, K> upper_combs{};
-  std::array<Value, K> post_combs{};
+  // sc_fxval has an explicit default constructor. reset() initializes every element to zero.
+  std::array<Value, K> shared_integrators;
+  std::array<Value, K> upper_integrators;
+  std::array<Value, sharp_k> upper_high_delay;
+  std::array<Value, sharp_k + 1> lower_low_delay;
+  std::array<Value, K> upper_combs;
+  std::array<Value, K> post_combs;
   CompHistory upper_comp{};
   CompHistory post_comp{};
   CountT upper_delay_pos{0};
@@ -467,83 +605,41 @@ private:
   CountT phase_state{0};
   CountT input_count_state{0};
   CountT output_count_state{0};
-  WbcicTrace last_trace{};
-
-  Value quantize_format(Value value, unsigned width, int integer_bits) const {
-    return wbcic_detail::quantize_format(value, width, integer_bits, cfg_state.rounding);
-  }
-
-  Value quantize(Value value, unsigned bits, unsigned prune = 0) const {
-    const unsigned width = cfg_state.get_effective_width(bits);
-    const int fractional_bits = E::input_frac_bits + 2 * E::scale_shift;
-    // Remove fractional LSBs without reducing the signed integer range.
-    return quantize_format(value, width - prune, static_cast<int>(width) - fractional_bits);
-  }
-
-  Value quantize_input(Value sample) const {
-    return quantize_format(sample, E::input_word_bits, E::input_integer_bits);
-  }
-
-  Value run_integrators(std::array<Value, K>& states, Value sample,
-                                      const std::array<unsigned, K>& bits,
-                                      const std::array<unsigned, K>& prune) const {
-    for (CountT stage = 0; stage < K; ++stage) {
-      states[stage] = quantize(Value(states[stage] + sample), bits[stage], prune[stage]);
-      sample = states[stage];
-    }
-    return sample;
-  }
-
-  Value run_combs(std::array<Value, K>& states, Value sample,
-                                const std::array<unsigned, K>& bits,
-                                const std::array<unsigned, K>& prune) const {
-    for (CountT stage = 0; stage < K; ++stage) {
-      const Value previous = states[stage];
-      states[stage] = quantize(sample, bits[stage], prune[stage]);
-      sample = quantize(Value(sample - previous), bits[stage], prune[stage]);
-    }
-    return sample;
-  }
-
-  template <std::size_t N>
-  Value run_delay(std::array<Value, N>& states, CountT& position,
-                                Value sample, unsigned bits) const {
-    static_assert(N > 0);
-    const Value previous = states[position];
-    states[position] = quantize(sample, bits);
-    position = (position + 1) % N;
-    return previous;
-  }
-
-  Value run_compensator(CompHistory& state, Value sample,
-                                      unsigned bits, unsigned prune) const {
-    const Value a(static_cast<int>(WbcicMathEngine<E>::get_compensator_a()));
-    const Value result = quantize(Value(sample + a * state.delay1 + state.delay2), bits, prune);
-    state.delay2 = state.delay1;
-    state.delay1 = quantize(sample, bits, prune);
-    return result;
-  }
+  WbcicDecimatorTrace last_trace{};
 };
 
 // Both engines exist independently; mode selection changes only this wrapper.
 template <typename E>
-class WbcicEngine {
+class WbcicDecimatorEngine {
 public:
   using Eval_T = typename E::Eval_T;
-  using AccumT = typename WbcicMathEngine<E>::AccumT;
+  using AccumT = typename WbcicDecimatorMathEngine<E>::AccumT;
   using CountT = std::size_t;
-  using StepResult = typename WbcicMathEngine<E>::StepResult;
+  using StepResult = typename WbcicDecimatorMathEngine<E>::StepResult;
   using QuantConfig = WbcicQuantConfig<E>;
 
-  WbcicEngine() = default;  // Keep existing TLM/cycle member construction compatible.
+  WbcicDecimatorEngine() = default;  // Keep existing TLM/cycle member construction compatible.
 
   const std::string& get_name() const { return instance_name; }
 
-  static AccumT get_epsilon() { return WbcicMathEngine<E>::get_epsilon(); }
-  static AccumT get_compensator_a() { return WbcicMathEngine<E>::get_compensator_a(); }
-  static AccumT get_compensator_b() { return WbcicMathEngine<E>::get_compensator_b(); }
-  static AccumT get_scale() { return WbcicMathEngine<E>::get_scale(); }
-  static constexpr CountT get_tau() { return WbcicMathEngine<E>::get_tau(); }
+  static AccumT get_epsilon() { 
+    return WbcicDecimatorMathEngine<E>::get_epsilon(); 
+  }
+
+  static AccumT get_compensator_a() { 
+    return WbcicDecimatorMathEngine<E>::get_compensator_a(); 
+  }
+
+  static AccumT get_compensator_b() { 
+    return WbcicDecimatorMathEngine<E>::get_compensator_b(); 
+  }
+  static AccumT get_scale() { 
+    return WbcicDecimatorMathEngine<E>::get_scale(); 
+  }
+  
+  static constexpr CountT get_tau() { 
+    return WbcicDecimatorMathEngine<E>::get_tau(); 
+  }
 
   void reset() { math_engine.reset(); fx_engine.reset(); }
 
@@ -555,66 +651,80 @@ public:
     reset();
   }
 
-  const QuantConfig& get_quant_config() const { return cfg_state; }
+  const QuantConfig& get_quant_config() const { 
+    return cfg_state; 
+  }
+  
   StepResult step(Eval_T sample, bool sample_fire = true) {
     return cfg_state.enabled ? fx_engine.step(sample, sample_fire) : math_engine.step(sample, sample_fire);
   }
+
   CountT get_input_count() const {
     return cfg_state.enabled ? fx_engine.get_input_count() : math_engine.get_input_count();
   }
+
   CountT get_output_count() const {
     return cfg_state.enabled ? fx_engine.get_output_count() : math_engine.get_output_count();
   }
+
   CountT get_decimation_phase() const {
     return cfg_state.enabled ? fx_engine.get_decimation_phase() : math_engine.get_decimation_phase();
   }
-  const WbcicTrace& get_last_trace() const {
+  
+  const WbcicDecimatorTrace& get_last_trace() const {
     return cfg_state.enabled ? fx_engine.get_last_trace() : math_engine.get_last_trace();
   }
 
   static bool run_testbench(Context<E>& ctx);
-  static std::unique_ptr<WbcicEngine<E>> create(Context<E>& ctx, std::string_view name);
+  static std::unique_ptr<WbcicDecimatorEngine<E>> create(Context<E>& ctx, std::string_view name);
 
 private:
-  explicit WbcicEngine(std::string_view name) : instance_name(name) {}
+  explicit WbcicDecimatorEngine(std::string_view name) : instance_name(name) {}
 
   std::string instance_name{std::string(E::name)};
   QuantConfig cfg_state{};
-  WbcicMathEngine<E> math_engine{};
-  WbcicFixedEngine<E> fx_engine{};
+  WbcicDecimatorMathEngine<E> math_engine{};
+  WbcicDecimatorFixedEngine<E> fx_engine{};
 };
 
 // Independent transfer-function-derived FIR; does not call the Fig. 3(b) engine.
 // h_fig[n] = -h_p[n - K/2], h_p = 2*z^-tau*h_c - h_c*h_c.
 template <typename E>
-class WidebandCicFirRef {
+class WbcicDecimatorFirRef {
 public:
   using Eval_T = typename E::Eval_T;
-  using AccumT = typename WbcicMathEngine<E>::AccumT;
+  using AccumT = typename WbcicDecimatorMathEngine<E>::AccumT;
   using CountT = std::size_t;
-  using StepResult = typename WbcicMathEngine<E>::StepResult;
+  using StepResult = typename WbcicDecimatorMathEngine<E>::StepResult;
   static constexpr CountT M = E::m;
   static constexpr CountT K = E::k;
   static constexpr CountT sharp_k = K / 2;
   static constexpr CountT tau = K * (M - 1) / 2 + M;
 
-  WidebandCicFirRef() : taps_state(compute_taps()) { reset(); }
+  WbcicDecimatorFirRef() : taps_state(compute_taps()) { 
+    reset(); 
+  }
 
-  void reset() { history.assign(taps_state.size(), AccumT{}); phase_state = input_count_state = output_count_state = 0; }
+  void reset() { 
+    history.assign(taps_state.size(), AccumT{}); 
+    phase_state = input_count_state = output_count_state = 0; 
+  }
 
   StepResult step(Eval_T sample, bool sample_fire = true) {
     if (!sample_fire) return {};
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WidebandCicFirRef: non-finite sample");
+      throw std::invalid_argument("WbcicDecimatorFirRef: non-finite sample");
     }
     const CountT index = input_count_state++;
     history.push_front(static_cast<AccumT>(sample));
     history.pop_back();
-    const bool emit = phase_state == 0;
+    // M-to-1 Decimation Phase
+    const bool emit = (phase_state == 0);
     phase_state = (phase_state + 1) % M;
     if (!emit) return {};
     AccumT sum{};
-    for (CountT i = 0; i < taps_state.size(); ++i) sum += taps_state[i] * history[i];
+    for (CountT i = 0; i < taps_state.size(); ++i) 
+      sum += taps_state[i] * history[i];
     return {true, static_cast<Eval_T>(sum), index, output_count_state++};
   }
 
@@ -623,7 +733,6 @@ public:
   CountT get_output_count() const { return output_count_state; }
 
 private:
-
   std::vector<AccumT> compute_taps() const {
     return wbcic_detail::compute_fig3b_fir_taps(M, K, E::b);
   }
@@ -635,5 +744,513 @@ private:
   CountT output_count_state{0};
 };
 
+
+template <typename T, std::size_t M>
+struct WbcicInterpolatorBlock {
+  bool input_accepted{false};
+  std::size_t input_index{0};
+  std::size_t output_index_begin{0};
+  std::array<T, M> outputs{};
+};
+
+struct WbcicInterpolatorLowTrace {
+  std::size_t input_index{0};
+  bool input_valid{false};
+  double input{0};
+  double shared_comb{0};
+  double shared_comp{0};
+  double shared_scale{0};
+  double upper_comb{0};
+  double upper_comp{0};
+  double upper_scale{0};
+  double lower_delay{0};
+  double lower_times_two{0};
+};
+
+struct WbcicInterpolatorPhaseTrace {
+  std::size_t output_index{0};
+  std::size_t phase{0};
+  double upper_insert{0};
+  double lower_insert{0};
+  double upper_integrator{0};
+  double upper_delay{0};
+  double branch_sum{0};
+  double shared_integrator{0};
+  double output{0};
+};
+
+template <std::size_t M>
+struct WbcicInterpolatorTrace {
+  WbcicInterpolatorLowTrace low{};
+  std::array<WbcicInterpolatorPhaseTrace, M> phases{};
+};
+
+// One call accepts one low-rate sample and returns exactly M high-rate samples.
+// sample_fire=false is a complete stall: no low-rate or high-rate state advances.
+template <typename E>
+class WbcicInterpolatorMathEngine {
+public:
+  using Eval_T = typename E::Eval_T;
+  using AccumT = long double;
+  using CountT = std::size_t;
+
+  static constexpr CountT M = E::m;
+  static constexpr CountT K = E::k;
+  static constexpr CountT sharp_k = K / 2;
+  static_assert(M > 1 && K > 0 && (K % 2) == 0, "Fig. 3-derived interpolator needs M > 1 and even K");
+  static_assert(E::b >= -32 && E::b <= 32, "Compensator exponent outside supported range");
+  static_assert(std::is_floating_point_v<Eval_T>, "The mathematical engine requires a floating Eval_T");
+
+  using StepResult = WbcicInterpolatorBlock<Eval_T, M>;
+  using Trace = WbcicInterpolatorTrace<M>;
+
+  WbcicInterpolatorMathEngine()
+    : shared_comp(get_compensator_a()), upper_comp(get_compensator_a()) {
+    reset();
+  }
+
+  static AccumT get_epsilon() { return wbcic_detail::Coefficients<E, AccumT>::epsilon(); }
+  static AccumT get_compensator_a() { return wbcic_detail::Coefficients<E, AccumT>::a(); }
+  static AccumT get_compensator_b() { return wbcic_detail::Coefficients<E, AccumT>::b(); }
+  static AccumT get_scale() { return wbcic_detail::Coefficients<E, AccumT>::scale(); }
+  static constexpr CountT get_tau() { return wbcic_detail::Coefficients<E, AccumT>::tau(); }
+  static constexpr CountT get_group_delay() { return wbcic_detail::Coefficients<E, AccumT>::group_delay(); }
+  static constexpr CountT get_fir_dc_gain() { return M; }
+
+  void reset() {
+    shared_comb.reset();
+    shared_comp.reset();
+    upper_comb.reset();
+    upper_comp.reset();
+    lower_low_delay.reset();
+    upper_integrator.reset();
+    upper_high_delay.reset();
+    shared_integrator.reset();
+    input_count_state = output_count_state = 0;
+    last_trace = {};
+  }
+
+  StepResult step(Eval_T sample, bool sample_fire = true) {
+    if (!sample_fire) {
+      last_trace = {};
+      return {};
+    }
+    if (!std::isfinite(static_cast<double>(sample))) {
+      throw std::invalid_argument("WbcicInterpolatorMathEngine: non-finite sample");
+    }
+
+    const CountT input_index = input_count_state++;
+    const CountT output_index_begin = output_count_state;
+    const AccumT shared_comb_out = shared_comb.step(static_cast<AccumT>(sample));
+    const AccumT shared_comp_out = shared_comp.step(shared_comb_out);
+    const AccumT shared_low = get_scale() * shared_comp_out;
+    const AccumT upper_comb_out = upper_comb.step(shared_low);
+    const AccumT upper_comp_out = upper_comp.step(upper_comb_out);
+    const AccumT upper_low = get_scale() * upper_comp_out;
+    const AccumT lower_delayed = lower_low_delay.step(shared_low);
+    const AccumT lower_low = AccumT(2) * lower_delayed;
+
+    last_trace = {};
+    last_trace.low = {input_index, true, static_cast<double>(sample), static_cast<double>(shared_comb_out),
+                      static_cast<double>(shared_comp_out), static_cast<double>(shared_low),
+                      static_cast<double>(upper_comb_out), static_cast<double>(upper_comp_out),
+                      static_cast<double>(upper_low), static_cast<double>(lower_delayed),
+                      static_cast<double>(lower_low)};
+
+    StepResult result;
+    result.input_accepted = true;
+    result.input_index = input_index;
+    result.output_index_begin = output_index_begin;
+
+    for (CountT phase = 0; phase < M; ++phase) {
+      const AccumT upper_insert = phase == 0 ? upper_low : AccumT(0);
+      const AccumT lower_insert = phase == 0 ? lower_low : AccumT(0);
+      const AccumT upper_high = upper_integrator.step(upper_insert);
+      const AccumT upper_delayed = upper_high_delay.step(upper_high);
+      const AccumT branch_sum = upper_delayed - lower_insert;
+      const AccumT shared_high = shared_integrator.step(branch_sum);
+      const AccumT output = -static_cast<AccumT>(M) * shared_high;
+
+      result.outputs[phase] = static_cast<Eval_T>(output);
+      last_trace.phases[phase] = {output_index_state(phase), phase, static_cast<double>(upper_insert),
+                                  static_cast<double>(lower_insert), static_cast<double>(upper_high),
+                                  static_cast<double>(upper_delayed), static_cast<double>(branch_sum),
+                                  static_cast<double>(shared_high), static_cast<double>(output)};
+    }
+
+    output_count_state += M;
+    return result;
+  }
+
+  const Trace& get_last_trace() const { return last_trace; }
+  CountT get_input_count() const { return input_count_state; }
+  CountT get_output_count() const { return output_count_state; }
+
+private:
+  CountT output_index_state(CountT phase) const { return output_count_state + phase; }
+
+  CicComb<AccumT, K> shared_comb{};
+  CicCompensator<AccumT> shared_comp;
+  CicComb<AccumT, K> upper_comb{};
+  CicCompensator<AccumT> upper_comp;
+  SampleDelay<AccumT, sharp_k + 1> lower_low_delay{};
+  CicIntegrator<AccumT, K> upper_integrator{};
+  SampleDelay<AccumT, sharp_k> upper_high_delay{};
+  CicIntegrator<AccumT, K> shared_integrator{};
+  CountT input_count_state{0};
+  CountT output_count_state{0};
+  Trace last_trace{};
+};
+
+template <typename E>
+struct WbcicInterpolatorQuantConfig {
+  static constexpr std::size_t K = E::k;
+
+  bool enabled{false};
+  bool quantize_input{true};
+  bool quantize_output{false};
+  unsigned output_word_bits{static_cast<unsigned>(E::input_word_bits)};
+  unsigned output_integer_bits{static_cast<unsigned>(E::input_integer_bits)};
+  unsigned register_bits{0};
+  WbcicRounding rounding{WbcicRounding::truncate_floor};
+
+  std::array<unsigned, K> shared_comb_bits{};
+  std::array<unsigned, K> upper_comb_bits{};
+  std::array<unsigned, K> upper_integrator_bits{};
+  std::array<unsigned, K> shared_integrator_bits{};
+  std::array<unsigned, K> shared_comb_prune{};
+  std::array<unsigned, K> upper_comb_prune{};
+  std::array<unsigned, K> upper_integrator_prune{};
+  std::array<unsigned, K> shared_integrator_prune{};
+
+  unsigned shared_comp_bits{0};
+  unsigned shared_scale_bits{0};
+  unsigned upper_comp_bits{0};
+  unsigned upper_scale_bits{0};
+  unsigned lower_delay_bits{0};
+  unsigned upper_delay_bits{0};
+  unsigned branch_sum_bits{0};
+  unsigned output_scale_bits{0};
+  unsigned shared_comp_prune{0};
+  unsigned shared_scale_prune{0};
+  unsigned upper_comp_prune{0};
+  unsigned upper_scale_prune{0};
+  unsigned branch_sum_prune{0};
+  unsigned output_scale_prune{0};
+
+  unsigned get_effective_width(unsigned bits) const {
+    return bits != 0 ? bits : register_bits != 0 ? register_bits : E::planning_register_bits;
+  }
+
+  void validate() const {
+    if (output_word_bits < 2 || output_word_bits > 256 || output_integer_bits == 0 ||
+        output_integer_bits > output_word_bits) {
+      throw std::invalid_argument("Invalid WBCIC interpolator output Q format");
+    }
+    if (!enabled) return;
+    if ((E::m & (E::m - 1)) != 0) {
+      throw std::invalid_argument("Fixed WBCIC interpolator scale requires power-of-two M");
+    }
+    if (E::scale_shift < 0 || E::input_frac_bits < 0) {
+      throw std::invalid_argument("Invalid WBCIC interpolator fixed-point scaling precision");
+    }
+
+    const unsigned internal_frac_bits = static_cast<unsigned>(E::input_frac_bits + 2 * E::scale_shift);
+    const auto check = [&](unsigned bits, unsigned prune) {
+      const unsigned effective = get_effective_width(bits);
+      if (effective < 2 || effective > 256 || effective <= internal_frac_bits ||
+          prune > internal_frac_bits || prune > effective - 2) {
+        throw std::invalid_argument("Interpolator stage width must retain sign and requested fractional bits");
+      }
+    };
+
+    check(0, 0);
+    for (std::size_t stage = 0; stage < K; ++stage) {
+      check(shared_comb_bits[stage], shared_comb_prune[stage]);
+      check(upper_comb_bits[stage], upper_comb_prune[stage]);
+      check(upper_integrator_bits[stage], upper_integrator_prune[stage]);
+      check(shared_integrator_bits[stage], shared_integrator_prune[stage]);
+    }
+    check(shared_comp_bits, shared_comp_prune);
+    check(shared_scale_bits, shared_scale_prune);
+    check(upper_comp_bits, upper_comp_prune);
+    check(upper_scale_bits, upper_scale_prune);
+    check(lower_delay_bits, 0);
+    check(upper_delay_bits, 0);
+    check(branch_sum_bits, branch_sum_prune);
+    check(output_scale_bits, output_scale_prune);
+  }
+};
+
+// Bit-accurate value model. State assignments use sc_fix boundaries with SC_WRAP.
+// Hogenauer pruning for a conventional CIC is intentionally not auto-applied to this sharpened two-branch network.
+template <typename E>
+class WbcicInterpolatorFixedEngine : private wbcic_detail::FixedArithmetic<E, WbcicInterpolatorQuantConfig<E>> {
+public:
+  using FixedOps = wbcic_detail::FixedArithmetic<E, WbcicInterpolatorQuantConfig<E>>;
+  using Eval_T = typename E::Eval_T;
+  using CountT = std::size_t;
+  using Value = sc_dt::sc_fxval;
+  using QuantConfig = WbcicInterpolatorQuantConfig<E>;
+  using StepResult = WbcicInterpolatorBlock<Eval_T, E::m>;
+  using Trace = WbcicInterpolatorTrace<E::m>;
+
+  static constexpr CountT M = E::m;
+  static constexpr CountT K = E::k;
+  static constexpr CountT sharp_k = K / 2;
+
+  WbcicInterpolatorFixedEngine() { reset(); }
+
+  void set_quant_config(const QuantConfig& config) {
+    if (get_input_count() != 0) throw std::logic_error("Reset fixed interpolator before retuning");
+    QuantConfig next = config;
+    next.enabled = true;
+    next.validate();
+    cfg_state = next;
+    reset();
+  }
+
+  const QuantConfig& get_quant_config() const { return cfg_state; }
+  CountT get_input_count() const { return input_count_state; }
+  CountT get_output_count() const { return output_count_state; }
+
+  void reset() {
+    shared_combs.fill(Value(0));
+    upper_combs.fill(Value(0));
+    upper_integrators.fill(Value(0));
+    shared_integrators.fill(Value(0));
+    lower_low_delay.fill(Value(0));
+    upper_high_delay.fill(Value(0));
+    shared_comp = {};
+    upper_comp = {};
+    lower_delay_pos = upper_delay_pos = 0;
+    input_count_state = output_count_state = 0;
+    last_trace = {};
+  }
+
+  StepResult step(Eval_T sample, bool sample_fire = true) {
+    if (!sample_fire) {
+      last_trace = {};
+      return {};
+    }
+    if (!std::isfinite(static_cast<double>(sample))) {
+      throw std::invalid_argument("WbcicInterpolatorFixedEngine: non-finite input");
+    }
+
+    const CountT input_index = input_count_state++;
+    const CountT output_index_begin = output_count_state;
+    const Value input = cfg_state.quantize_input ? quantize_input(Value(static_cast<double>(sample)))
+                                                 : Value(static_cast<double>(sample));
+    const Value shared_comb_out = run_combs(shared_combs, input, cfg_state.shared_comb_bits,
+                                            cfg_state.shared_comb_prune);
+    const Value shared_comp_out = run_compensator(shared_comp, shared_comb_out, cfg_state.shared_comp_bits,
+                                                  cfg_state.shared_comp_prune);
+    const Value shared_low = quantize(-(shared_comp_out >> E::scale_shift), cfg_state.shared_scale_bits,
+                                      cfg_state.shared_scale_prune);
+    const Value upper_comb_out = run_combs(upper_combs, shared_low, cfg_state.upper_comb_bits,
+                                           cfg_state.upper_comb_prune);
+    const Value upper_comp_out = run_compensator(upper_comp, upper_comb_out, cfg_state.upper_comp_bits,
+                                                 cfg_state.upper_comp_prune);
+    const Value upper_low = quantize(-(upper_comp_out >> E::scale_shift), cfg_state.upper_scale_bits,
+                                     cfg_state.upper_scale_prune);
+    const Value lower_delayed = run_delay(lower_low_delay, lower_delay_pos, shared_low, cfg_state.lower_delay_bits);
+    const Value lower_low = Value(2) * lower_delayed;
+
+    last_trace = {};
+    last_trace.low = {input_index, true, input.to_double(), shared_comb_out.to_double(), shared_comp_out.to_double(),
+                      shared_low.to_double(), upper_comb_out.to_double(), upper_comp_out.to_double(),
+                      upper_low.to_double(), lower_delayed.to_double(), lower_low.to_double()};
+
+    StepResult result;
+    result.input_accepted = true;
+    result.input_index = input_index;
+    result.output_index_begin = output_index_begin;
+
+    for (CountT phase = 0; phase < M; ++phase) {
+      const Value upper_insert = phase == 0 ? upper_low : Value(0);
+      const Value lower_insert = phase == 0 ? lower_low : Value(0);
+      const Value upper_high = run_integrators(upper_integrators, upper_insert, cfg_state.upper_integrator_bits,
+                                               cfg_state.upper_integrator_prune);
+      const Value upper_delayed = run_delay(upper_high_delay, upper_delay_pos, upper_high,
+                                            cfg_state.upper_delay_bits);
+      const Value branch_sum = quantize(upper_delayed - lower_insert, cfg_state.branch_sum_bits,
+                                        cfg_state.branch_sum_prune);
+      const Value shared_high = run_integrators(shared_integrators, branch_sum, cfg_state.shared_integrator_bits,
+                                                cfg_state.shared_integrator_prune);
+      Value output = quantize(-Value(static_cast<unsigned long long>(M)) * shared_high,
+                              cfg_state.output_scale_bits, cfg_state.output_scale_prune);
+      if (cfg_state.quantize_output) {
+        output = quantize_format(output, cfg_state.output_word_bits, static_cast<int>(cfg_state.output_integer_bits));
+      }
+
+      result.outputs[phase] = static_cast<Eval_T>(output.to_double());
+      last_trace.phases[phase] = {output_count_state + phase, phase, upper_insert.to_double(),
+                                  lower_insert.to_double(), upper_high.to_double(), upper_delayed.to_double(),
+                                  branch_sum.to_double(), shared_high.to_double(), output.to_double()};
+    }
+
+    output_count_state += M;
+    return result;
+  }
+
+  const Trace& get_last_trace() const { return last_trace; }
+
+private:
+  using CompHistory = typename FixedOps::CompHistory;
+  using FixedOps::cfg_state;
+  using FixedOps::quantize;
+  using FixedOps::quantize_format;
+  using FixedOps::quantize_input;
+  using FixedOps::run_integrators;
+  using FixedOps::run_combs;
+  using FixedOps::run_delay;
+  using FixedOps::run_compensator;
+
+  std::array<Value, K> shared_combs;
+  std::array<Value, K> upper_combs;
+  std::array<Value, K> upper_integrators;
+  std::array<Value, K> shared_integrators;
+  std::array<Value, sharp_k + 1> lower_low_delay;
+  std::array<Value, sharp_k> upper_high_delay;
+  CompHistory shared_comp;
+  CompHistory upper_comp;
+  CountT lower_delay_pos{0};
+  CountT upper_delay_pos{0};
+  CountT input_count_state{0};
+  CountT output_count_state{0};
+  Trace last_trace{};
+};
+
+template <typename E>
+class WbcicInterpolatorEngine {
+public:
+  using Eval_T = typename E::Eval_T;
+  using AccumT = typename WbcicInterpolatorMathEngine<E>::AccumT;
+  using CountT = std::size_t;
+  using StepResult = typename WbcicInterpolatorMathEngine<E>::StepResult;
+  using Trace = typename WbcicInterpolatorMathEngine<E>::Trace;
+  using QuantConfig = WbcicInterpolatorQuantConfig<E>;
+
+  WbcicInterpolatorEngine() = default;
+
+  const std::string& get_name() const { return instance_name; }
+  static AccumT get_epsilon() { return WbcicInterpolatorMathEngine<E>::get_epsilon(); }
+  static AccumT get_compensator_a() { return WbcicInterpolatorMathEngine<E>::get_compensator_a(); }
+  static AccumT get_compensator_b() { return WbcicInterpolatorMathEngine<E>::get_compensator_b(); }
+  static AccumT get_scale() { return WbcicInterpolatorMathEngine<E>::get_scale(); }
+  static constexpr CountT get_tau() { return WbcicInterpolatorMathEngine<E>::get_tau(); }
+  static constexpr CountT get_group_delay() { return WbcicInterpolatorMathEngine<E>::get_group_delay(); }
+
+  void reset() {
+    math_engine.reset();
+    fx_engine.reset();
+  }
+
+  void set_quant_config(const QuantConfig& config) {
+    if (get_input_count() != 0) throw std::logic_error("Reset WBCIC interpolator before retuning");
+    config.validate();
+    if (config.enabled) fx_engine.set_quant_config(config);
+    cfg_state = config;
+    reset();
+  }
+
+  const QuantConfig& get_quant_config() const { return cfg_state; }
+
+  StepResult step(Eval_T sample, bool sample_fire = true) {
+    return cfg_state.enabled ? fx_engine.step(sample, sample_fire) : math_engine.step(sample, sample_fire);
+  }
+
+  CountT get_input_count() const {
+    return cfg_state.enabled ? fx_engine.get_input_count() : math_engine.get_input_count();
+  }
+
+  CountT get_output_count() const {
+    return cfg_state.enabled ? fx_engine.get_output_count() : math_engine.get_output_count();
+  }
+
+  const Trace& get_last_trace() const {
+    return cfg_state.enabled ? fx_engine.get_last_trace() : math_engine.get_last_trace();
+  }
+
+  static bool run_testbench(Context<E>& ctx);
+  static std::unique_ptr<WbcicInterpolatorEngine<E>> create(Context<E>& ctx, std::string_view name);
+
+private:
+  explicit WbcicInterpolatorEngine(std::string_view name) : instance_name(name) {}
+
+  std::string instance_name{std::string(E::name)};
+  QuantConfig cfg_state{};
+  WbcicInterpolatorMathEngine<E> math_engine{};
+  WbcicInterpolatorFixedEngine<E> fx_engine{};
+};
+
+// Independent polyphase FIR reference. The taps are H_I(z) = -M H_fig3b(z) = M z^(-K/2) H_p(z).
+template <typename E>
+class WbcicInterpolatorFirRef {
+public:
+  using Eval_T = typename E::Eval_T;
+  using AccumT = long double;
+  using CountT = std::size_t;
+  using StepResult = WbcicInterpolatorBlock<Eval_T, E::m>;
+
+  static constexpr CountT M = E::m;
+  static constexpr CountT K = E::k;
+  static constexpr CountT sharp_k = K / 2;
+  static constexpr CountT tau = K * (M - 1) / 2 + M;
+
+  WbcicInterpolatorFirRef() : taps_state(compute_taps()) { reset(); }
+
+  void reset() {
+    history.assign((taps_state.size() + M - 1) / M, AccumT{});
+    input_count_state = output_count_state = 0;
+  }
+
+  StepResult step(Eval_T sample, bool sample_fire = true) {
+    if (!sample_fire) return {};
+    if (!std::isfinite(static_cast<double>(sample))) {
+      throw std::invalid_argument("WbcicInterpolatorFirRef: non-finite sample");
+    }
+
+    const CountT input_index = input_count_state++;
+    history.push_front(static_cast<AccumT>(sample));
+    history.pop_back();
+
+    StepResult result;
+    result.input_accepted = true;
+    result.input_index = input_index;
+    result.output_index_begin = output_count_state;
+
+    for (CountT phase = 0; phase < M; ++phase) {
+      AccumT sum{};
+      for (CountT q = 0; q < history.size(); ++q) {
+        const CountT tap_index = q * M + phase;
+        if (tap_index < taps_state.size()) sum += taps_state[tap_index] * history[q];
+      }
+      result.outputs[phase] = static_cast<Eval_T>(sum);
+    }
+
+    output_count_state += M;
+    return result;
+  }
+
+  const std::vector<AccumT>& get_taps() const { return taps_state; }
+  CountT get_input_count() const { return input_count_state; }
+  CountT get_output_count() const { return output_count_state; }
+
+private:
+  std::vector<AccumT> compute_taps() const {
+    const auto decimator_taps = wbcic_detail::compute_fig3b_fir_taps(M, K, E::b);
+    std::vector<AccumT> taps(decimator_taps.size());
+    for (CountT i = 0; i < taps.size(); ++i) {
+      taps[i] = -static_cast<AccumT>(M) * static_cast<AccumT>(decimator_taps[i]);
+    }
+    return taps;
+  }
+
+  std::vector<AccumT> taps_state;
+  std::deque<AccumT> history;
+  CountT input_count_state{0};
+  CountT output_count_state{0};
+};
 
 }  // namespace adptsysc

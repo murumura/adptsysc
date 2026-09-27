@@ -9,7 +9,6 @@
 #include <adptsysc/sysc-wbcic-engine.hh>
 namespace adptsysc {
 
-
 template <typename E>
 std::unique_ptr<OutputFile<E>>
 OutputFile<E>::open(Context<E>& ctx, std::string path, i64 filesize, mode_t perm) {
@@ -65,10 +64,14 @@ int redo_main(std::string_view target, int argc, char** argv) {
     if (target == OverlapSaveFdafCycleArch::name)
       return adptsysc_main<OverlapSaveFdafCycleArch>(argc, argv);
 
-  if constexpr (HAVE_WbcicEngineArch)
-    if (target == WbcicEngineArch::name)
-      return adptsysc_main<WbcicEngineArch>(argc, argv);
+  if constexpr (HAVE_WbcicDecimatorArch)
+    if (target == WbcicDecimatorArch::name)
+      return adptsysc_main<WbcicDecimatorArch>(argc, argv);
 
+  if constexpr (HAVE_WbcicInterpolatorArch)
+    if (target == WbcicInterpolatorArch::name)
+      return adptsysc_main<WbcicInterpolatorArch>(argc, argv);
+      
   std::abort();
 }
 

@@ -190,17 +190,17 @@ archsyscfx_from_word(const std::string& s, int base) {
 
   const std::uint64_t raw = parse_word_u64(s, base);
 
-  long double scaled = 0.0L;
+  double scaled = 0.0L;
 
   if constexpr (E::fx_signed) {
     const std::int64_t q = signext_u64(raw, E::fx_word_bits);
-    scaled = static_cast<long double>(q);
+    scaled = static_cast<double>(q);
   } else {
     const std::uint64_t mask = (E::fx_word_bits >= 64) ? ~std::uint64_t{0} : ((std::uint64_t{1} << E::fx_word_bits) - 1);
-    scaled = static_cast<long double>(raw & mask);
+    scaled = static_cast<double>(raw & mask);
   }
 
-  const long double value = std::ldexp(scaled, -E::fx_frac_bits);
+  const double value = std::ldexp(scaled, -E::fx_frac_bits);
 
   typename E::Fxpt_T out = static_cast<double>(value);
   return out;
@@ -247,7 +247,6 @@ cmplx_from_archsyscfx(const std::complex<T>& z) {
     scalar_from_archsyscfx<E, T>(z.real()),
     scalar_from_archsyscfx<E, T>(z.imag()));
 }
-
 
 template <typename E, typename T>
 std::vector<T>

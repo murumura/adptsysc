@@ -45,7 +45,8 @@ Targets:
   syscmem_cycle
   r2sdf_fft_cycle
   overlap_save_fdaf_cycle
-  wideband_cic_engine
+  wideband_cic_decimator_engine
+  wideband_cic_interpolator_engine
 )";
 
 template <typename E>
@@ -294,8 +295,10 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
         ctx.arg.emulation = R2SdfFFTCycleArch::name;
       } else if (arg == OverlapSaveFdafCycleArch::name) {
         ctx.arg.emulation = OverlapSaveFdafCycleArch::name;
-      } else if (arg == WbcicEngineArch::name) {
-        ctx.arg.emulation = WbcicEngineArch::name;
+      } else if (arg == WbcicDecimatorArch::name) {
+        ctx.arg.emulation = WbcicDecimatorArch::name;
+      } else if (arg == WbcicInterpolatorArch::name) {
+        ctx.arg.emulation = WbcicInterpolatorArch::name;
       } else {
         Fatal(ctx) << "unknown -e argument: " << arg << "\n";
       }
