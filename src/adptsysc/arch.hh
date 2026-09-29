@@ -258,20 +258,20 @@ struct WidebandCicDecimatorCycleArch : WbcicParams<16, 12, 16, 4, 0> {
 };
 
 // Standalone engine test target; does not construct TLM sockets or clocked modules.
-template <typename E> class WbcicDecimatorEngine;
-template <typename E> class WbcicInterpolatorEngine;
-struct WbcicDecimatorArch : WbcicParams<16, 12, 16, 4, 0> {
+template <typename E> class WbCicDeciEngine;
+template <typename E> class WbCicInterpEngine;
+struct WbCicDeciArch : WbcicParams<16, 12, 16, 4, 0> {
   static constexpr std::string_view name = "wideband_cic_decimator_engine";
   static constexpr bool debug = true;
   using Eval_T = double;
   static constexpr bool is_interp = false;
   static constexpr bool is_decim = true;
   using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
-  using Impl_T = WbcicDecimatorEngine<WbcicDecimatorArch>;
+  using Impl_T = WbCicDeciEngine<WbCicDeciArch>;
 };
 
 // Derived 1:M model matched to the Fig. 3(b) decimator convention. One low-rate input call returns M high-rate samples.
-struct WbcicInterpolatorArch : WbcicParams<16, 12, 16, 4, 0> {
+struct WbCicInterpArch : WbcicParams<16, 12, 16, 4, 0> {
   static constexpr std::string_view name = "wideband_cic_interpolator_engine";
   static constexpr bool debug = true;
   static constexpr bool is_interp = true;
@@ -280,7 +280,7 @@ struct WbcicInterpolatorArch : WbcicParams<16, 12, 16, 4, 0> {
   static constexpr double fs_out_default = fs_in_default * static_cast<double>(m);
   using Eval_T = double;
   using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
-  using Impl_T = WbcicInterpolatorEngine<WbcicInterpolatorArch>;
+  using Impl_T = WbCicInterpEngine<WbCicInterpArch>;
 };
 
 

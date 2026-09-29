@@ -1,7 +1,7 @@
 #pragma once
 
 #include <adptsysc/arch.hh>
-
+#include <adptsysc/object.hh>
 #include <systemc>
 
 #include <algorithm>
@@ -23,7 +23,11 @@ namespace adptsysc {
 
 template <typename E> struct Context;
 
-enum class WbcicRounding { truncate_floor, nearest_even, nearest_away };
+enum class WbcicRounding { 
+  truncate_floor, 
+  nearest_even, 
+  nearest_away 
+};
 
 // Hogenauer/Lyons register-pruning plan for a CONVENTIONAL N-stage CIC
 // decimator, not the complete compensated and sharpened Fig. 3(b) network.
@@ -73,7 +77,7 @@ CicPruningPlan compute_cic_static_pruning_plan(
 
 // Both rate converters use the same compensation coefficients and prototype delay.
 template <typename E, typename Number>
-struct Coefficients {
+struct WbCicCoeffs {
   static Number epsilon() { return static_cast<Number>(get_epsilon(E::b)); }
   static Number a() { return -(Number(4) / epsilon() + Number(2)); }
   static Number b() { return -epsilon() / Number(4); }
@@ -82,9 +86,49 @@ struct Coefficients {
   static constexpr std::size_t group_delay() { return 2 * tau() + E::k / 2; }
 };
 
+// The same JSON tap schema is accepted by every WBCIC model. Topology models validate the
+// coefficients against M/K/b; FIR references may replace their coefficients before stepping.
+template <typename E, typename T>
+json tap_hyperparams(std::string_view type, bool interpolate, const std::vector<T>& taps) {
+  return {{"otype", std::string(type)}, {"direction", interpolate ? "1:M" : "M:1"},
+          {"m", E::m}, {"k", E::k}, {"b", E::b}, {"taps", taps}};
+}
+
+template <typename E>
+std::vector<double> parse_tap_hyperparams(const json& params, bool interpolate) {
+  if (!params.is_object()) throw std::invalid_argument("WBCIC hyperparameters must be a JSON object");
+  if ((params.contains("m") && params.at("m").get<std::size_t>() != E::m) ||
+      (params.contains("k") && params.at("k").get<std::size_t>() != E::k) ||
+      (params.contains("b") && params.at("b").get<int>() != E::b) ||
+      (params.contains("direction") && params.at("direction").get<std::string>() !=
+                                      (interpolate ? "1:M" : "M:1"))) {
+    throw std::invalid_argument("WBCIC tap JSON does not match the selected architecture/direction");
+  }
+  auto expected = compute_fig3b_fir_taps(E::m, E::k, E::b);
+  if (interpolate) for (auto& tap : expected) tap *= -static_cast<double>(E::m);
+  if (!params.contains("taps")) return expected;
+  const auto taps = params.at("taps").get<std::vector<double>>();
+  if (taps.size() != expected.size() || !std::all_of(taps.begin(), taps.end(),
+                                               [](double tap) { return std::isfinite(tap); })) {
+    throw std::invalid_argument("WBCIC tap JSON has a wrong length or non-finite coefficient");
+  }
+  return taps;
+}
+
+template <typename E>
+void validate_topology_taps(const json& params, bool interpolate) {
+  const auto taps = parse_tap_hyperparams<E>(params, interpolate);
+  const auto expected = parse_tap_hyperparams<E>(json::object(), interpolate);
+  for (std::size_t i = 0; i < taps.size(); ++i) {
+    if (std::abs(taps[i] - expected[i]) > 1e-11 * std::max(1.0, std::abs(expected[i]))) {
+      throw std::invalid_argument("WBCIC topology coefficients are fixed by M/K/b; use a FIR reference for custom taps");
+    }
+  }
+}
+
 // Shared fixed-point datapath operations; each direction supplies its own stage-width map.
 template <typename E, typename Config>
-class FixedArithmetic {
+class WbCicFixedArith {
 protected:
   using Value = sc_dt::sc_fxval;
   using CountT = std::size_t;
@@ -141,7 +185,7 @@ protected:
   }
 
   Value run_compensator(CompHistory& state, Value sample, unsigned bits, unsigned prune) const {
-    const Value a(static_cast<double>(Coefficients<E, double>::a()));
+    const Value a(static_cast<double>(WbCicCoeffs<E, double>::a()));
     const Value result = quantize(Value(sample + a * state.delay1 + state.delay2), bits, prune);
     state.delay2 = state.delay1;
     state.delay1 = quantize(sample, bits, prune);
@@ -153,7 +197,7 @@ protected:
 // Numerical diagnostics for the Fig. 3(b) decimator.
 // One trace row per accepted high-rate input sample.
 // Low-rate nodes are valid only when output_valid is true.
-struct WbcicDecimatorTrace {
+struct WbCicDeciTrace {
   std::size_t input_index{0};
   std::size_t output_index{0};
   bool input_valid{false};
@@ -264,7 +308,7 @@ private:
 // Fig. 3(b) as drawn: upper (+), lower (-); equivalent high-rate prototype
 //                 H_fig3b(z) = -z^-k_fig * H_p(z).
 template <typename E>
-class WbcicDecimatorMathEngine {
+class WbCicDeciMathEngine : public ObjectWithMutableHyperparams {
 public:
   using Eval_T = typename E::Eval_T;
   using AccumT = double;  // Finite precision; validate against independent FIR.
@@ -284,29 +328,40 @@ public:
     CountT output_index{0};
   };
 
-  WbcicDecimatorMathEngine()
+  WbCicDeciMathEngine()
     : upper_comp(get_compensator_a()), post_comp(get_compensator_a()) {
     reset();
   }
 
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicDeciMathEngine", false,
+                                             wbcic_detail::parse_tap_hyperparams<E>(json::object(), false));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (get_input_count()) throw std::logic_error("Reset WBCIC before changing hyperparameters");
+    wbcic_detail::validate_topology_taps<E>(params, false);
+    reset();
+  }
+
   static AccumT get_epsilon() { 
-    return wbcic_detail::Coefficients<E, AccumT>::epsilon(); 
+    return wbcic_detail::WbCicCoeffs<E, AccumT>::epsilon(); 
   }
 
   static AccumT get_compensator_a() { 
-    return wbcic_detail::Coefficients<E, AccumT>::a(); 
+    return wbcic_detail::WbCicCoeffs<E, AccumT>::a(); 
   }
 
   static AccumT get_compensator_b() { 
-    return wbcic_detail::Coefficients<E, AccumT>::b(); 
+    return wbcic_detail::WbCicCoeffs<E, AccumT>::b(); 
   }
 
   static AccumT get_scale() { 
-    return wbcic_detail::Coefficients<E, AccumT>::scale(); 
+    return wbcic_detail::WbCicCoeffs<E, AccumT>::scale(); 
   }
 
   static constexpr CountT get_tau() { 
-    return wbcic_detail::Coefficients<E, AccumT>::tau(); 
+    return wbcic_detail::WbCicCoeffs<E, AccumT>::tau(); 
   }
 
   void reset() {
@@ -330,7 +385,7 @@ public:
       return {};
     }
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WbcicDecimatorMathEngine: non-finite sample");
+      throw std::invalid_argument("WbCicDeciMathEngine: non-finite sample");
     }
     const CountT n = input_count_state++;
     const AccumT shared = shared_integrator.step(static_cast<AccumT>(sample));
@@ -371,7 +426,7 @@ public:
     return {true, static_cast<Eval_T>(output), n, output_count_state++};
   }
 
-  const WbcicDecimatorTrace& get_last_trace() const { return last_trace; }
+  const WbCicDeciTrace& get_last_trace() const { return last_trace; }
   CountT get_input_count() const { return input_count_state; }
   CountT get_output_count() const { return output_count_state; }
   CountT get_decimation_phase() const { return phase_state; }
@@ -388,7 +443,7 @@ private:
   CountT input_count_state{0};
   CountT output_count_state{0};
   CountT phase_state{0};
-  WbcicDecimatorTrace last_trace{};
+  WbCicDeciTrace last_trace{};
 };
 
 
@@ -475,19 +530,31 @@ struct WbcicQuantConfig {
 // sc_fix_fast/sc_fxval_fast are deliberately avoided: they use floating-point
 // representation and are not suitable for an exact wide-state fixed reference.
 template <typename E>
-class WbcicDecimatorFixedEngine : private wbcic_detail::FixedArithmetic<E, WbcicQuantConfig<E>> {
+class WbCicDeciFixedEngine : public ObjectWithMutableHyperparams,
+                             private wbcic_detail::WbCicFixedArith<E, WbcicQuantConfig<E>> {
 public:
-  using FixedOps = wbcic_detail::FixedArithmetic<E, WbcicQuantConfig<E>>;
+  using FixedOps = wbcic_detail::WbCicFixedArith<E, WbcicQuantConfig<E>>;
   using Eval_T = typename E::Eval_T;
   using CountT = std::size_t;
   using Value = sc_dt::sc_fxval;
   using QuantConfig = WbcicQuantConfig<E>;
-  using StepResult = typename WbcicDecimatorMathEngine<E>::StepResult;
+  using StepResult = typename WbCicDeciMathEngine<E>::StepResult;
   static constexpr CountT M = E::m;
   static constexpr CountT K = E::k;
   static constexpr CountT sharp_k = K / 2;
 
-  WbcicDecimatorFixedEngine() { reset(); }
+  WbCicDeciFixedEngine() { reset(); }
+
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicDeciFixedEngine", false,
+                                             wbcic_detail::parse_tap_hyperparams<E>(json::object(), false));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (get_input_count()) throw std::logic_error("Reset WBCIC fixed engine before changing hyperparameters");
+    wbcic_detail::validate_topology_taps<E>(params, false);
+    reset();
+  }
 
   void set_quant_config(const QuantConfig& config) {
     if (get_input_count() != 0) {
@@ -526,7 +593,7 @@ public:
       return {};
     }
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WbcicDecimatorFixedEngine: non-finite input");
+      throw std::invalid_argument("WbCicDeciFixedEngine: non-finite input");
     }
     const CountT n = input_count_state++;
     const Value input = cfg_state.quantize_input ? quantize_input(Value(static_cast<double>(sample)))
@@ -578,7 +645,7 @@ public:
     return {true, static_cast<Eval_T>(post.to_double()), n, output_count_state++};
   }
 
-  const WbcicDecimatorTrace& get_last_trace() const { return last_trace; }
+  const WbCicDeciTrace& get_last_trace() const { return last_trace; }
 
 private:
   using CompHistory = typename FixedOps::CompHistory;
@@ -605,40 +672,52 @@ private:
   CountT phase_state{0};
   CountT input_count_state{0};
   CountT output_count_state{0};
-  WbcicDecimatorTrace last_trace{};
+  WbCicDeciTrace last_trace{};
 };
 
 // Both engines exist independently; mode selection changes only this wrapper.
 template <typename E>
-class WbcicDecimatorEngine {
+class WbCicDeciEngine : public ObjectWithMutableHyperparams {
 public:
   using Eval_T = typename E::Eval_T;
-  using AccumT = typename WbcicDecimatorMathEngine<E>::AccumT;
+  using AccumT = typename WbCicDeciMathEngine<E>::AccumT;
   using CountT = std::size_t;
-  using StepResult = typename WbcicDecimatorMathEngine<E>::StepResult;
+  using StepResult = typename WbCicDeciMathEngine<E>::StepResult;
   using QuantConfig = WbcicQuantConfig<E>;
 
-  WbcicDecimatorEngine() = default;  // Keep existing TLM/cycle member construction compatible.
+  WbCicDeciEngine() = default;  // Keep existing TLM/cycle member construction compatible.
+
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicDeciEngine", false,
+                                             wbcic_detail::parse_tap_hyperparams<E>(json::object(), false));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (get_input_count()) throw std::logic_error("Reset WBCIC before changing hyperparameters");
+    math_engine.update_hyperparams(params);
+    fx_engine.update_hyperparams(params);
+    reset();
+  }
 
   const std::string& get_name() const { return instance_name; }
 
   static AccumT get_epsilon() { 
-    return WbcicDecimatorMathEngine<E>::get_epsilon(); 
+    return WbCicDeciMathEngine<E>::get_epsilon(); 
   }
 
   static AccumT get_compensator_a() { 
-    return WbcicDecimatorMathEngine<E>::get_compensator_a(); 
+    return WbCicDeciMathEngine<E>::get_compensator_a(); 
   }
 
   static AccumT get_compensator_b() { 
-    return WbcicDecimatorMathEngine<E>::get_compensator_b(); 
+    return WbCicDeciMathEngine<E>::get_compensator_b(); 
   }
   static AccumT get_scale() { 
-    return WbcicDecimatorMathEngine<E>::get_scale(); 
+    return WbCicDeciMathEngine<E>::get_scale(); 
   }
   
   static constexpr CountT get_tau() { 
-    return WbcicDecimatorMathEngine<E>::get_tau(); 
+    return WbCicDeciMathEngine<E>::get_tau(); 
   }
 
   void reset() { math_engine.reset(); fx_engine.reset(); }
@@ -671,38 +750,48 @@ public:
     return cfg_state.enabled ? fx_engine.get_decimation_phase() : math_engine.get_decimation_phase();
   }
   
-  const WbcicDecimatorTrace& get_last_trace() const {
+  const WbCicDeciTrace& get_last_trace() const {
     return cfg_state.enabled ? fx_engine.get_last_trace() : math_engine.get_last_trace();
   }
 
   static bool run_testbench(Context<E>& ctx);
-  static std::unique_ptr<WbcicDecimatorEngine<E>> create(Context<E>& ctx, std::string_view name);
+  static std::unique_ptr<WbCicDeciEngine<E>> create(Context<E>& ctx, std::string_view name);
 
 private:
-  explicit WbcicDecimatorEngine(std::string_view name) : instance_name(name) {}
+  explicit WbCicDeciEngine(std::string_view name) : instance_name(name) {}
 
   std::string instance_name{std::string(E::name)};
   QuantConfig cfg_state{};
-  WbcicDecimatorMathEngine<E> math_engine{};
-  WbcicDecimatorFixedEngine<E> fx_engine{};
+  WbCicDeciMathEngine<E> math_engine{};
+  WbCicDeciFixedEngine<E> fx_engine{};
 };
 
 // Independent transfer-function-derived FIR; does not call the Fig. 3(b) engine.
 // h_fig[n] = -h_p[n - K/2], h_p = 2*z^-tau*h_c - h_c*h_c.
 template <typename E>
-class WbcicDecimatorFirRef {
+class WbcicDeciFirRef : public ObjectWithMutableHyperparams {
 public:
   using Eval_T = typename E::Eval_T;
-  using AccumT = typename WbcicDecimatorMathEngine<E>::AccumT;
+  using AccumT = typename WbCicDeciMathEngine<E>::AccumT;
   using CountT = std::size_t;
-  using StepResult = typename WbcicDecimatorMathEngine<E>::StepResult;
+  using StepResult = typename WbCicDeciMathEngine<E>::StepResult;
   static constexpr CountT M = E::m;
   static constexpr CountT K = E::k;
   static constexpr CountT sharp_k = K / 2;
   static constexpr CountT tau = K * (M - 1) / 2 + M;
 
-  WbcicDecimatorFirRef() : taps_state(compute_taps()) { 
+  WbcicDeciFirRef() : taps_state(compute_taps()) { 
     reset(); 
+  }
+
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbcicDeciFirRef", false, taps_state);
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (get_input_count()) throw std::logic_error("Reset FIR reference before loading taps");
+    taps_state = wbcic_detail::parse_tap_hyperparams<E>(params, false);
+    reset();
   }
 
   void reset() { 
@@ -713,7 +802,7 @@ public:
   StepResult step(Eval_T sample, bool sample_fire = true) {
     if (!sample_fire) return {};
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WbcicDecimatorFirRef: non-finite sample");
+      throw std::invalid_argument("WbcicDeciFirRef: non-finite sample");
     }
     const CountT index = input_count_state++;
     history.push_front(static_cast<AccumT>(sample));
@@ -746,14 +835,14 @@ private:
 
 
 template <typename T, std::size_t M>
-struct WbcicInterpolatorBlock {
+struct WbCicInterpBlock {
   bool input_accepted{false};
   std::size_t input_index{0};
   std::size_t output_index_begin{0};
   std::array<T, M> outputs{};
 };
 
-struct WbcicInterpolatorLowTrace {
+struct WbCicInterpLowTrace {
   std::size_t input_index{0};
   bool input_valid{false};
   double input{0};
@@ -767,7 +856,7 @@ struct WbcicInterpolatorLowTrace {
   double lower_times_two{0};
 };
 
-struct WbcicInterpolatorPhaseTrace {
+struct WbCicInterpPhaseTrace {
   std::size_t output_index{0};
   std::size_t phase{0};
   double upper_insert{0};
@@ -780,15 +869,15 @@ struct WbcicInterpolatorPhaseTrace {
 };
 
 template <std::size_t M>
-struct WbcicInterpolatorTrace {
-  WbcicInterpolatorLowTrace low{};
-  std::array<WbcicInterpolatorPhaseTrace, M> phases{};
+struct WbCicInterpTrace {
+  WbCicInterpLowTrace low{};
+  std::array<WbCicInterpPhaseTrace, M> phases{};
 };
 
 // One call accepts one low-rate sample and returns exactly M high-rate samples.
 // sample_fire=false is a complete stall: no low-rate or high-rate state advances.
 template <typename E>
-class WbcicInterpolatorMathEngine {
+class WbCicInterpMathEngine : public ObjectWithMutableHyperparams {
 public:
   using Eval_T = typename E::Eval_T;
   using AccumT = long double;
@@ -801,20 +890,31 @@ public:
   static_assert(E::b >= -32 && E::b <= 32, "Compensator exponent outside supported range");
   static_assert(std::is_floating_point_v<Eval_T>, "The mathematical engine requires a floating Eval_T");
 
-  using StepResult = WbcicInterpolatorBlock<Eval_T, M>;
-  using Trace = WbcicInterpolatorTrace<M>;
+  using StepResult = WbCicInterpBlock<Eval_T, M>;
+  using Trace = WbCicInterpTrace<M>;
 
-  WbcicInterpolatorMathEngine()
+  WbCicInterpMathEngine()
     : shared_comp(get_compensator_a()), upper_comp(get_compensator_a()) {
     reset();
   }
 
-  static AccumT get_epsilon() { return wbcic_detail::Coefficients<E, AccumT>::epsilon(); }
-  static AccumT get_compensator_a() { return wbcic_detail::Coefficients<E, AccumT>::a(); }
-  static AccumT get_compensator_b() { return wbcic_detail::Coefficients<E, AccumT>::b(); }
-  static AccumT get_scale() { return wbcic_detail::Coefficients<E, AccumT>::scale(); }
-  static constexpr CountT get_tau() { return wbcic_detail::Coefficients<E, AccumT>::tau(); }
-  static constexpr CountT get_group_delay() { return wbcic_detail::Coefficients<E, AccumT>::group_delay(); }
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicInterpMathEngine", true,
+                                             wbcic_detail::parse_tap_hyperparams<E>(json::object(), true));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (get_input_count()) throw std::logic_error("Reset WBCIC interpolator before changing hyperparameters");
+    wbcic_detail::validate_topology_taps<E>(params, true);
+    reset();
+  }
+
+  static AccumT get_epsilon() { return wbcic_detail::WbCicCoeffs<E, AccumT>::epsilon(); }
+  static AccumT get_compensator_a() { return wbcic_detail::WbCicCoeffs<E, AccumT>::a(); }
+  static AccumT get_compensator_b() { return wbcic_detail::WbCicCoeffs<E, AccumT>::b(); }
+  static AccumT get_scale() { return wbcic_detail::WbCicCoeffs<E, AccumT>::scale(); }
+  static constexpr CountT get_tau() { return wbcic_detail::WbCicCoeffs<E, AccumT>::tau(); }
+  static constexpr CountT get_group_delay() { return wbcic_detail::WbCicCoeffs<E, AccumT>::group_delay(); }
   static constexpr CountT get_fir_dc_gain() { return M; }
 
   void reset() {
@@ -836,7 +936,7 @@ public:
       return {};
     }
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WbcicInterpolatorMathEngine: non-finite sample");
+      throw std::invalid_argument("WbCicInterpMathEngine: non-finite sample");
     }
 
     const CountT input_index = input_count_state++;
@@ -903,7 +1003,7 @@ private:
 };
 
 template <typename E>
-struct WbcicInterpolatorQuantConfig {
+struct WbCicInterpQuantConfig {
   static constexpr std::size_t K = E::k;
 
   bool enabled{false};
@@ -985,21 +1085,33 @@ struct WbcicInterpolatorQuantConfig {
 // Bit-accurate value model. State assignments use sc_fix boundaries with SC_WRAP.
 // Hogenauer pruning for a conventional CIC is intentionally not auto-applied to this sharpened two-branch network.
 template <typename E>
-class WbcicInterpolatorFixedEngine : private wbcic_detail::FixedArithmetic<E, WbcicInterpolatorQuantConfig<E>> {
+class WbCicInterpFixedEngine : public ObjectWithMutableHyperparams,
+                               private wbcic_detail::WbCicFixedArith<E, WbCicInterpQuantConfig<E>> {
 public:
-  using FixedOps = wbcic_detail::FixedArithmetic<E, WbcicInterpolatorQuantConfig<E>>;
+  using FixedOps = wbcic_detail::WbCicFixedArith<E, WbCicInterpQuantConfig<E>>;
   using Eval_T = typename E::Eval_T;
   using CountT = std::size_t;
   using Value = sc_dt::sc_fxval;
-  using QuantConfig = WbcicInterpolatorQuantConfig<E>;
-  using StepResult = WbcicInterpolatorBlock<Eval_T, E::m>;
-  using Trace = WbcicInterpolatorTrace<E::m>;
+  using QuantConfig = WbCicInterpQuantConfig<E>;
+  using StepResult = WbCicInterpBlock<Eval_T, E::m>;
+  using Trace = WbCicInterpTrace<E::m>;
 
   static constexpr CountT M = E::m;
   static constexpr CountT K = E::k;
   static constexpr CountT sharp_k = K / 2;
 
-  WbcicInterpolatorFixedEngine() { reset(); }
+  WbCicInterpFixedEngine() { reset(); }
+
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicInterpFixedEngine", true,
+                                             wbcic_detail::parse_tap_hyperparams<E>(json::object(), true));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (get_input_count()) throw std::logic_error("Reset WBCIC fixed interpolator before changing hyperparameters");
+    wbcic_detail::validate_topology_taps<E>(params, true);
+    reset();
+  }
 
   void set_quant_config(const QuantConfig& config) {
     if (get_input_count() != 0) throw std::logic_error("Reset fixed interpolator before retuning");
@@ -1034,7 +1146,7 @@ public:
       return {};
     }
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WbcicInterpolatorFixedEngine: non-finite input");
+      throw std::invalid_argument("WbCicInterpFixedEngine: non-finite input");
     }
 
     const CountT input_index = input_count_state++;
@@ -1122,24 +1234,36 @@ private:
 };
 
 template <typename E>
-class WbcicInterpolatorEngine {
+class WbCicInterpEngine : public ObjectWithMutableHyperparams {
 public:
   using Eval_T = typename E::Eval_T;
-  using AccumT = typename WbcicInterpolatorMathEngine<E>::AccumT;
+  using AccumT = typename WbCicInterpMathEngine<E>::AccumT;
   using CountT = std::size_t;
-  using StepResult = typename WbcicInterpolatorMathEngine<E>::StepResult;
-  using Trace = typename WbcicInterpolatorMathEngine<E>::Trace;
-  using QuantConfig = WbcicInterpolatorQuantConfig<E>;
+  using StepResult = typename WbCicInterpMathEngine<E>::StepResult;
+  using Trace = typename WbCicInterpMathEngine<E>::Trace;
+  using QuantConfig = WbCicInterpQuantConfig<E>;
 
-  WbcicInterpolatorEngine() = default;
+  WbCicInterpEngine() = default;
+
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicInterpEngine", true,
+                                             wbcic_detail::parse_tap_hyperparams<E>(json::object(), true));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (get_input_count()) throw std::logic_error("Reset WBCIC interpolator before changing hyperparameters");
+    math_engine.update_hyperparams(params);
+    fx_engine.update_hyperparams(params);
+    reset();
+  }
 
   const std::string& get_name() const { return instance_name; }
-  static AccumT get_epsilon() { return WbcicInterpolatorMathEngine<E>::get_epsilon(); }
-  static AccumT get_compensator_a() { return WbcicInterpolatorMathEngine<E>::get_compensator_a(); }
-  static AccumT get_compensator_b() { return WbcicInterpolatorMathEngine<E>::get_compensator_b(); }
-  static AccumT get_scale() { return WbcicInterpolatorMathEngine<E>::get_scale(); }
-  static constexpr CountT get_tau() { return WbcicInterpolatorMathEngine<E>::get_tau(); }
-  static constexpr CountT get_group_delay() { return WbcicInterpolatorMathEngine<E>::get_group_delay(); }
+  static AccumT get_epsilon() { return WbCicInterpMathEngine<E>::get_epsilon(); }
+  static AccumT get_compensator_a() { return WbCicInterpMathEngine<E>::get_compensator_a(); }
+  static AccumT get_compensator_b() { return WbCicInterpMathEngine<E>::get_compensator_b(); }
+  static AccumT get_scale() { return WbCicInterpMathEngine<E>::get_scale(); }
+  static constexpr CountT get_tau() { return WbCicInterpMathEngine<E>::get_tau(); }
+  static constexpr CountT get_group_delay() { return WbCicInterpMathEngine<E>::get_group_delay(); }
 
   void reset() {
     math_engine.reset();
@@ -1173,32 +1297,43 @@ public:
   }
 
   static bool run_testbench(Context<E>& ctx);
-  static std::unique_ptr<WbcicInterpolatorEngine<E>> create(Context<E>& ctx, std::string_view name);
+  static std::unique_ptr<WbCicInterpEngine<E>> create(Context<E>& ctx, std::string_view name);
 
 private:
-  explicit WbcicInterpolatorEngine(std::string_view name) : instance_name(name) {}
+  explicit WbCicInterpEngine(std::string_view name) : instance_name(name) {}
 
   std::string instance_name{std::string(E::name)};
   QuantConfig cfg_state{};
-  WbcicInterpolatorMathEngine<E> math_engine{};
-  WbcicInterpolatorFixedEngine<E> fx_engine{};
+  WbCicInterpMathEngine<E> math_engine{};
+  WbCicInterpFixedEngine<E> fx_engine{};
 };
 
 // Independent polyphase FIR reference. The taps are H_I(z) = -M H_fig3b(z) = M z^(-K/2) H_p(z).
 template <typename E>
-class WbcicInterpolatorFirRef {
+class WbCicInterpFirRef : public ObjectWithMutableHyperparams {
 public:
   using Eval_T = typename E::Eval_T;
   using AccumT = long double;
   using CountT = std::size_t;
-  using StepResult = WbcicInterpolatorBlock<Eval_T, E::m>;
+  using StepResult = WbCicInterpBlock<Eval_T, E::m>;
 
   static constexpr CountT M = E::m;
   static constexpr CountT K = E::k;
   static constexpr CountT sharp_k = K / 2;
   static constexpr CountT tau = K * (M - 1) / 2 + M;
 
-  WbcicInterpolatorFirRef() : taps_state(compute_taps()) { reset(); }
+  WbCicInterpFirRef() : taps_state(compute_taps()) { reset(); }
+
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicInterpFirRef", true, taps_state);
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (get_input_count()) throw std::logic_error("Reset FIR reference before loading taps");
+    const auto taps = wbcic_detail::parse_tap_hyperparams<E>(params, true);
+    taps_state.assign(taps.begin(), taps.end());
+    reset();
+  }
 
   void reset() {
     history.assign((taps_state.size() + M - 1) / M, AccumT{});
@@ -1208,7 +1343,7 @@ public:
   StepResult step(Eval_T sample, bool sample_fire = true) {
     if (!sample_fire) return {};
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WbcicInterpolatorFirRef: non-finite sample");
+      throw std::invalid_argument("WbCicInterpFirRef: non-finite sample");
     }
 
     const CountT input_index = input_count_state++;

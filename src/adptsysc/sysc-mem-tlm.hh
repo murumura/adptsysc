@@ -48,8 +48,6 @@ public:
   // File I/O operations using Context<E>
   void load_from_file(Context<E> &ctx);
   void save_to_file(Context<E> &ctx);
-  void save_to_text_file(Context<E> &ctx);
-  void load_from_text_file(Context<E> &ctx);
 
   // Memory dump for debugging
   void dump_memory(Context<E> &ctx, const std::string& desc = "") const;

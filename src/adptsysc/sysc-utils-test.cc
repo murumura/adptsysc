@@ -2,7 +2,7 @@
 #include <sysc/datatypes/fx/sc_fixed.h>
 #include <sysc/datatypes/fx/sc_ufixed.h>
 
-#include <adptsysc/syscfx-utils.hh>
+#include <adptsysc/common.hh>
 
 namespace adptsysc {
 namespace {
@@ -163,6 +163,13 @@ TEST(SyscFxUtils, HexInputAcceptsPrefix) {
 
   auto y = archsyscfx_from_hexword<TestArch>("0xffec");
   EXPECT_NEAR(static_cast<double>(y), -1.25, 1e-9);
+}
+
+TEST(SyscFxUtils, HexWordBeginningWithZeroBIsNotABinaryPrefix) {
+  // 0b00 is a valid four-digit hexadecimal Q12.4 word representing 11.0.
+  EXPECT_NEAR(static_cast<double>(archsyscfx_from_hexword<TestArch>("0b00")), 11.0, 1e-9);
+  EXPECT_EQ(parse_word_u64("0b00", 16), 0x0b00u);
+  EXPECT_THROW(parse_word_u64("0b0z", 16), std::invalid_argument);
 }
 
 TEST(SyscFxUtils, BinInputAcceptsPrefix) {

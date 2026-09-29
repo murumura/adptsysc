@@ -11,9 +11,13 @@ namespace adptsysc {
 
 template <typename E>
 std::unique_ptr<OutputFile<E>>
-OutputFile<E>::open(Context<E>& ctx, std::string path, i64 filesize, mode_t perm) {
+OutputFile<E>::open(Context<E>& ctx, const fs::path& requested_path, i64 filesize, mode_t perm) {
+  std::string path = requested_path.string();
   if (path.starts_with('/') && !ctx.arg.chroot.empty()) {
     path = ctx.arg.chroot + "/" + path_clean(path);
+  }
+  if (path != "-" && !fs::path(path).parent_path().empty()) {
+    fs::create_directories(fs::path(path).parent_path());
   }
 
   auto file = std::make_unique<OutputFile<E>>(std::move(path), filesize, perm);
@@ -23,20 +27,6 @@ OutputFile<E>::open(Context<E>& ctx, std::string path, i64 filesize, mode_t perm
   }
 
   return file;
-}
-
-template <typename E>
-void TraceFile<E>::open(std::string path, i64 filesize, mode_t perm) {
-  close();
-
-  const std::string saved_path = path;
-
-  outfile = OutputFile<E>::open(ctx, std::move(path), filesize, perm);
-  is_enabled = (outfile != nullptr);
-
-  // persistent label backed by ctx.string_pool
-  trace_name = save_string(ctx, "trace");
-  trace_path = save_string(ctx, saved_path);
 }
 
 // Since adptsysc_main is a template, we can't run it without a type parameter.
@@ -64,13 +54,13 @@ int redo_main(std::string_view target, int argc, char** argv) {
     if (target == OverlapSaveFdafCycleArch::name)
       return adptsysc_main<OverlapSaveFdafCycleArch>(argc, argv);
 
-  if constexpr (HAVE_WbcicDecimatorArch)
-    if (target == WbcicDecimatorArch::name)
-      return adptsysc_main<WbcicDecimatorArch>(argc, argv);
+  if constexpr (HAVE_WbCicDeciArch)
+    if (target == WbCicDeciArch::name)
+      return adptsysc_main<WbCicDeciArch>(argc, argv);
 
-  if constexpr (HAVE_WbcicInterpolatorArch)
-    if (target == WbcicInterpolatorArch::name)
-      return adptsysc_main<WbcicInterpolatorArch>(argc, argv);
+  if constexpr (HAVE_WbCicInterpArch)
+    if (target == WbCicInterpArch::name)
+      return adptsysc_main<WbCicInterpArch>(argc, argv);
       
   std::abort();
 }
@@ -112,7 +102,6 @@ int adptsysc_main(int argc, char **argv) {
 
 using E = ADPT_TARGET;
 template class OutputFile<E>;
-template class TraceFile<E>;
 template int adptsysc_main<E>(int, char **);
 template int redo_main<E>(std::string_view, int, char **);
 

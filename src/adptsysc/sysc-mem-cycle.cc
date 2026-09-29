@@ -3,7 +3,6 @@
 #include <adptsysc/adptsysc.hh>
 #include <adptsysc/sysc-mem-cycle.hh>
 
-#include <iostream>
 #include <sstream>
 #include <string>
 
@@ -103,39 +102,6 @@ void SyscMemoryCycle<E>::run() {
 }
 
 template <typename E>
-void SyscMemoryCycle<E>::load_text(Context<E>&,
-                                   const std::string& path,
-                                   bool hex) {
-  std::ifstream ifs(path);
-  if (!ifs) {
-    throw std::runtime_error("cannot open memory input: " + path);
-  }
-
-  std::string word;
-  std::size_t i = 0;
-  while (ifs >> word && i < mem.size()) {
-    mem[i++] = hex ? archsyscfx_from_hexword<E>(word)
-                   : archsyscfx_from_binword<E>(word);
-  }
-}
-
-template <typename E>
-void SyscMemoryCycle<E>::save_text(Context<E>&,
-                                   const std::string& path,
-                                   bool hex) const {
-  std::ofstream ofs(path);
-  if (!ofs) {
-    throw std::runtime_error("cannot open memory output: " + path);
-  }
-
-  for (const auto& v : mem) {
-    ofs << (hex ? archval_to_syscfx_hexword<E>(v)
-                : archval_to_syscfx_binword<E>(v))
-        << '\n';
-  }
-}
-
-template <typename E>
 class SyscMemoryCycleTB : public sc_core::sc_module {
 public:
   using T = typename E::Fxpt_T;
@@ -153,13 +119,15 @@ public:
 
   bool pass = true;
 
-  explicit SyscMemoryCycleTB(sc_core::sc_module_name name)
-      : sc_core::sc_module(name) {
+  explicit SyscMemoryCycleTB(sc_core::sc_module_name name, Context<E>& ctx)
+      : sc_core::sc_module(name), ctx(ctx) {
     SC_THREAD(run);
     sensitive << clk.pos();
   }
 
 private:
+  Context<E>& ctx;
+
   void wait_until_ready() {
     while (!ready.read()) {
       wait();
@@ -274,10 +242,8 @@ private:
     write_word(last_idx, T(1234));
     check_word(last_idx, T(1234));
 
-    std::cout << sc_core::sc_time_stamp()
-              << " SyscMemoryCycle testbench done, pass="
-              << (pass ? "true" : "false")
-              << '\n';
+    Out(ctx) << sc_core::sc_time_stamp() << " SyscMemoryCycle testbench done, pass="
+             << (pass ? "true" : "false") << '\n';
 
     sc_core::sc_stop();
   }
@@ -296,7 +262,7 @@ bool SyscMemoryCycle<E>::run_testbench(Context<E>& ctx) {
   sc_core::sc_signal<T> rdata;
 
   auto dut = SyscMemoryCycle<E>::create(ctx, "mem_cycle", 128);
-  SyscMemoryCycleTB<E> tb("mem_cycle_tb");
+  SyscMemoryCycleTB<E> tb("mem_cycle_tb", ctx);
 
   dut->clk(clk);
   dut->rst_n(rst_n);
@@ -320,8 +286,13 @@ bool SyscMemoryCycle<E>::run_testbench(Context<E>& ctx) {
 
   sc_core::sc_start();
 
-  if (!ctx.arg.text_output.empty()) {
-    dut->save_text(ctx, ctx.arg.text_output, ctx.arg.oformat_hex);
+  // The cycle memory stores E::Fxpt_T, so its optional image is always hex .mem.
+  if (!ctx.arg.output.empty()) {
+    auto out = OutputFile<E>::open(ctx, ctx.arg.output);
+    for (std::size_t i = 0; i < dut->size(); ++i) {
+      out->write_line(archval_to_syscfx_hexword<E>(dut->data()[i]));
+    }
+    out->close(ctx);
   }
 
   if (ctx.arg.verbose) {

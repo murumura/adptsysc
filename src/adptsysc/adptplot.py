@@ -163,9 +163,8 @@ def zpk_read_meta(path):
   return meta
 
 
-def plot_wbcic_trace(csv_path, out_path, params):
+def plot_wbcic_trace(csv_path, out_path, params, direction, mode):
   """Compare an engine CSV with an independent FIR model, preserving output sample indices."""
-  direction, mode = csv_path.stem.removeprefix("wbcic_").split("_", 1)
   with csv_path.open(newline="", encoding="utf-8") as source:
     rows = list(csv.DictReader(source))
   if not rows:
@@ -259,10 +258,11 @@ def plot_wbcic(directory, out_dir, params, response_only, nfft, frequency_max):
     for direction in ("decimate", "interpolate"):
       for mode in ("impulse", "constant", "multitone", "random"):
         name = f"wbcic_{direction}_{mode}"
-        csv_path = directory / f"{name}.csv"
+        engine = "WbCicDeciMathEngine" if direction == "decimate" else "WbCicInterpMathEngine"
+        csv_path = directory / name / f"{engine}.csv"
         if not csv_path.is_file():
           raise FileNotFoundError(f"Missing {csv_path}; run make run-wbcic-engine or use --response-only")
-        max_error = plot_wbcic_trace(csv_path, out_dir / f"{name}.png", params)
+        max_error = plot_wbcic_trace(csv_path, out_dir / f"{name}.png", params, direction, mode)
         print(f"PASS {direction}/{mode}: max |SystemC - Python FIR|={max_error:.3e}")
   for direction in ("decimate", "interpolate"):
     path = out_dir / f"wbcic_{direction}_frequency.png"

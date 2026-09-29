@@ -29,7 +29,7 @@ option(ADPT_DBUG "Enable debugging mode" OFF)
 option(ADPT_VERBOSE "Display build information" ON)
 option(ADPT_TEST_DSPLIB "Enable DSP library tests" OFF)
 option(ADPT_TEST_UTILS "Enable utility tests" OFF)
-option(ADPT_USE_SYSTEMC_AMS "Enable SystemC AMS support" ON)
+option(ADPT_USE_SYSTEMC_AMS "Enable SystemC AMS support" OFF)
 option(ADPT_USE_ASAN "Enable AddressSanitizer" OFF)
 option(ADPT_USE_TSAN "Enable ThreadSanitizer" OFF)
 
@@ -87,24 +87,31 @@ endif()
 include(FetchContent)
 
 # Shared runtime headers require nlohmann/json in every architecture.
-FetchContent_Declare(
-  json
-  GIT_REPOSITORY https://github.com/nlohmann/json
-  GIT_TAG v3.12.0
-)
-FetchContent_MakeAvailable(json)
+find_package(nlohmann_json CONFIG QUIET)
+if(NOT nlohmann_json_FOUND)
+  FetchContent_Declare(json GIT_REPOSITORY https://github.com/nlohmann/json GIT_TAG v3.12.0)
+  FetchContent_MakeAvailable(json)
+endif()
+if(NOT TARGET nlohmann_json::nlohmann_json)
+  message(FATAL_ERROR "nlohmann/json is required; install it or allow FetchContent to populate json")
+endif()
 
-FetchContent_Declare(
-  Eigen
-  GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
-  GIT_TAG master
-  GIT_SHALLOW TRUE
-  GIT_PROGRESS TRUE
-  EXCLUDE_FROM_ALL
-)
-set(EIGEN_BUILD_DOC OFF CACHE BOOL "" FORCE)
-set(EIGEN_BUILD_PKGCONFIG OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(Eigen)
+find_package(Eigen3 CONFIG QUIET)
+if(Eigen3_FOUND)
+  get_target_property(eigen_SOURCE_DIR Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
+else()
+  FetchContent_Declare(
+    Eigen
+    GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
+    GIT_TAG master
+    GIT_SHALLOW TRUE
+    GIT_PROGRESS TRUE
+    EXCLUDE_FROM_ALL
+  )
+  set(EIGEN_BUILD_DOC OFF CACHE BOOL "" FORCE)
+  set(EIGEN_BUILD_PKGCONFIG OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(Eigen)
+endif()
 
 message(STATUS "--[ADPT-INFO] Eigen source dir: ${eigen_SOURCE_DIR}")
 
@@ -183,8 +190,8 @@ set(ADPT_TARGETS
   SyscMemoryCycleArch
   R2SdfFFTCycleArch
   OverlapSaveFdafCycleArch
-  WbcicDecimatorArch
-  WbcicInterpolatorArch
+  WbCicDeciArch
+  WbCicInterpArch
 )
 
 list(GET ADPT_TARGETS 0 ADPT_FIRST_TARGET)
@@ -222,7 +229,6 @@ set(ADPT_SOURCES
   src/adptsysc/sysc-mem-tlm.hh
   src/adptsysc/object.hh
   src/adptsysc/lib.cc
-  src/adptsysc/syscfx-utils.hh
   src/adptsysc/sysc-cmplxmul-tlm.hh
   src/adptsysc/sysc-shiftreg-tlm.hh
   src/adptsysc/sysc-r2sdffft-tlm.hh
@@ -377,8 +383,8 @@ if(NOT ADPT_TESTONLY)
   adpt_register_template_source(
     src/adptsysc/sysc-wbcic-engine.cc
     TARGETS
-      WbcicDecimatorArch
-      #WbcicInterpolatorArch
+      WbCicDeciArch
+      #WbCicInterpArch
     FEATURE_DEFINE ADPT_ENABLE_WBCIC_ENGINE
   )
 endif()
@@ -466,7 +472,7 @@ target_compile_features(
 )
 
 # PUBLIC propagates the include directory to generated architecture units
-# (including adptsysc-main.cc.WbcicDecimatorArch.cc) and to the executable.
+# (including adptsysc-main.cc.WbCicDeciArch.cc) and to the executable.
 target_link_libraries(adptsysc_lib PUBLIC nlohmann_json::nlohmann_json)
 
 if(NOT ADPT_TESTONLY)

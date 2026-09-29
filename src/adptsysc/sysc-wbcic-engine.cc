@@ -1,7 +1,7 @@
 #include <adptsysc/config.hh>
 #include <adptsysc/adptsysc.hh>
 #include <adptsysc/sysc-wbcic-engine.hh>
-#include <adptsysc/syscfx-utils.hh>
+#include <adptsysc/common.hh>
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +9,8 @@
 #include <iomanip>
 #include <limits>
 #include <memory>
+#include <map>
+#include <fstream>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -16,6 +18,7 @@
 #include <vector>
 
 namespace adptsysc {
+namespace fs = std::filesystem;
 using E = ADPT_TARGET;
 
 namespace wbcic_detail {
@@ -368,32 +371,113 @@ CicPruningPlan compute_cic_static_pruning_plan(
 }  // namespace wbcic_detail
 
 template <typename E>
-std::unique_ptr<WbcicDecimatorEngine<E>>
-WbcicDecimatorEngine<E>::create(Context<E>& ctx, std::string_view name) {
+std::unique_ptr<WbCicDeciEngine<E>>
+WbCicDeciEngine<E>::create(Context<E>& ctx, std::string_view name) {
   (void)ctx;
-  return std::unique_ptr<WbcicDecimatorEngine<E>>(new WbcicDecimatorEngine<E>(name));
+  return std::unique_ptr<WbCicDeciEngine<E>>(new WbCicDeciEngine<E>(name));
 }
 
 template <typename E>
-std::unique_ptr<WbcicInterpolatorEngine<E>>
-WbcicInterpolatorEngine<E>::create(Context<E>& ctx, std::string_view name) {
+std::unique_ptr<WbCicInterpEngine<E>>
+WbCicInterpEngine<E>::create(Context<E>& ctx, std::string_view name) {
   (void)ctx;
-  return std::unique_ptr<WbcicInterpolatorEngine<E>>(new WbcicInterpolatorEngine<E>(name));
+  return std::unique_ptr<WbCicInterpEngine<E>>(new WbCicInterpEngine<E>(name));
 }
 
 namespace wbcic_detail {
 
-// OutputFile writes the actual file on close(ctx); always close each export.
+// FIR-equivalent reference coefficients for $readmemh; the CIC topology does not need a ROM.
+// WbCicCoeffs use signed Q2.30 with convergent rounding, independently of the Q format of the I/O vectors.
 template <typename E>
-std::unique_ptr<OutputFile<E>> 
-open_export(Context<E>& ctx, const std::filesystem::path& path) {
-  if (!path.parent_path().empty()) 
-    std::filesystem::create_directories(path.parent_path());
-  return OutputFile<E>::open(ctx, path.string(), 1 << 20, 0666);
+void export_fir_taps(Context<E>& ctx, const fs::path& directory, bool interpolate) {
+  using Coeff = sc_dt::sc_fixed<32, 2, sc_dt::SC_RND_CONV, sc_dt::SC_SAT>;
+  if (!ctx.arg.trace) return;
+  const json taps = interpolate ? WbCicInterpFirRef<E>().get_hyperparams()
+                                : WbcicDeciFirRef<E>().get_hyperparams();
+  const std::string stem = interpolate ? "WbCicInterpFirRef.taps" : "WbcicDeciFirRef.taps";
+  const fs::path tap_dir = directory / (interpolate ? "wbcic_interpolate" : "wbcic_decimate");
+  auto mem = OutputFile<E>::open(ctx, tap_dir / (stem + ".mem"));
+  auto json_out = OutputFile<E>::open(ctx, tap_dir / (stem + ".json"));
+  json description = taps;
+  description["rom"] = {{"word_bits", 32}, {"integer_bits", 2}, {"rounding", "SC_RND_CONV"},
+                         {"overflow", "SC_SAT"}, {"encoding", "twos_complement_hex"}};
+  json_out->write_line(description.dump(2));
+  json_out->close(ctx);
+  const double max_value = 2.0 - std::ldexp(1.0, -30);
+  for (const double tap : taps.at("taps").get<std::vector<double>>()) {
+    if (!std::isfinite(tap) || tap < -2.0 || tap > max_value) {
+      throw std::runtime_error(stem + ": coefficient outside signed Q2.30 range");
+    }
+    const Coeff quantized = tap;
+    mem->write_line(syscfx_to_hexword(quantized));
+  }
+  mem->close(ctx);
+}
+
+template <typename E, typename T>
+void write_signal_mem(Context<E>& ctx, const fs::path& case_dir,
+                      std::map<std::string, std::unique_ptr<OutputFile<E>>>& files,
+                      std::string_view model, std::string_view signal, const T& value) {
+  const std::string filename = std::string(model) + "." + std::string(signal) + ".mem";
+  auto& out = files[filename];
+  if (!out) out = OutputFile<E>::open(ctx, case_dir / filename);
+  write_syscfx_hexword<E>(*out, value);
+}
+
+template <typename E>
+void write_valid_mem(Context<E>& ctx, const fs::path& case_dir,
+                     std::map<std::string, std::unique_ptr<OutputFile<E>>>& files,
+                     std::string_view model, bool valid) {
+  const std::string filename = std::string(model) + ".output_valid.mem";
+  auto& out = files[filename];
+  if (!out) out = OutputFile<E>::open(ctx, case_dir / filename);
+  out->write_line(valid ? "1" : "0");
+}
+
+template <typename E>
+void close_signal_mem(Context<E>& ctx, std::map<std::string, std::unique_ptr<OutputFile<E>>>& files) {
+  for (auto& [name, out] : files) out->close(ctx);
+}
+
+// Comparison files have no comments or labels: one two's-complement hex word per valid sample.
+inline void compare_signal_mem(const fs::path& case_dir, const fs::path& reference_root) {
+  const fs::path reference_dir = reference_root / case_dir.filename();
+  if (fs::absolute(case_dir).lexically_normal() == fs::absolute(reference_dir).lexically_normal()) {
+    throw std::invalid_argument("--load-trace must not point to the output directory");
+  }
+  for (const auto& entry : fs::directory_iterator(case_dir)) {
+    if (entry.path().extension() != ".mem") continue;
+    const auto reference = reference_dir / entry.path().filename();
+    std::ifstream actual_file(entry.path()), expected_file(reference);
+    if (!actual_file || !expected_file) throw std::runtime_error("missing comparison MEM: " + reference.string());
+    std::string actual, expected;
+    std::size_t line = 0;
+    while (true) {
+      const bool got_actual = static_cast<bool>(std::getline(actual_file, actual));
+      const bool got_expected = static_cast<bool>(std::getline(expected_file, expected));
+      if (!got_actual && !got_expected) break;
+      if (got_actual != got_expected || actual != expected) {
+        throw std::runtime_error("MEM mismatch: " + reference.string() + ":" + std::to_string(line));
+      }
+      ++line;
+    }
+  }
+}
+
+inline std::optional<json> load_tap_config(const std::string& path, bool interpolate) {
+  if (path.empty()) return std::nullopt;
+  std::ifstream in(path);
+  if (!in) throw std::runtime_error("cannot open WBCIC tap JSON: " + path);
+  const json config = json::parse(in);
+  const std::string key = interpolate ? "interpolator" : "decimator";
+  if (config.contains(key)) return config.at(key);
+  if (config.contains("decimator") || config.contains("interpolator")) return std::nullopt;
+  if (config.value("direction", std::string{}) != (interpolate ? "1:M" : "M:1")) return std::nullopt;
+  return config;
 }
 
 inline std::string 
-wbdeci_traceline(const WbcicDecimatorTrace& trace, const std::string& model) {
+format_wbcic_decimator_trace(const WbCicDeciTrace& trace, const std::string& model) {
   std::ostringstream out;
   out << std::setprecision(std::numeric_limits<double>::max_digits10)
       << "model=" << model << " n=" << trace.input_index
@@ -442,10 +526,10 @@ make_test_input(const std::string& mode, bool interpolate = false) {
 // Missing output fields are intentionally empty when the decimator does not assert output_valid.
 template <typename E>
 void wbdeci_writecsv(OutputFile<E>& csv, const std::string& mode,
-                     const typename WbcicDecimatorEngine<E>::StepResult& actual,
-                     const typename WbcicDecimatorEngine<E>::StepResult& expected,
-                     const WbcicDecimatorTrace& trace,
-                     const typename WbcicDecimatorEngine<E>::StepResult* fixed = nullptr) {
+                     const typename WbCicDeciEngine<E>::StepResult& actual,
+                     const typename WbCicDeciEngine<E>::StepResult& expected,
+                     const WbCicDeciTrace& trace,
+                     const typename WbCicDeciEngine<E>::StepResult* fixed = nullptr) {
   std::ostringstream row;
   row << std::setprecision(std::numeric_limits<double>::max_digits10)
       << mode << ',' << trace.input_index << ',' << trace.input << ',' << int(actual.output_valid) << ',';
@@ -470,10 +554,10 @@ void wbdeci_writecsv(OutputFile<E>& csv, const std::string& mode,
 
 template <typename E>
 void wbintrp_writecsv(OutputFile<E>& csv, const std::string& mode, typename E::Eval_T input,
-                      const typename WbcicInterpolatorEngine<E>::StepResult& actual,
-                      const typename WbcicInterpolatorEngine<E>::StepResult& expected,
-                      const WbcicInterpolatorTrace<E::m>& trace,
-                      const typename WbcicInterpolatorEngine<E>::StepResult* fixed = nullptr) {
+                      const typename WbCicInterpEngine<E>::StepResult& actual,
+                      const typename WbCicInterpEngine<E>::StepResult& expected,
+                      const WbCicInterpTrace<E::m>& trace,
+                      const typename WbCicInterpEngine<E>::StepResult* fixed = nullptr) {
   for (std::size_t phase = 0; phase < E::m; ++phase) {
     const auto& high = trace.phases[phase];
     std::ostringstream row;
@@ -492,9 +576,9 @@ void wbintrp_writecsv(OutputFile<E>& csv, const std::string& mode, typename E::E
 }
 
 template <typename E>
-void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, const std::string& mode) {
+void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::string& mode) {
   using Eval_T = typename E::Eval_T;
-  using Engine = WbcicDecimatorEngine<E>;
+  using Engine = WbCicDeciEngine<E>;
   using Fxpt_T = typename E::Fxpt_T;
 
   // 1. Generate stimulus input vector based on test mode (impulse, constant, multitone, random)[cite: 3].
@@ -509,9 +593,16 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
 
   // (c) Mathematical Golden Model: Fully-expanded FIR polyphase equivalent:
   //     H_fig3b(z) = -z^(-K/2) * H_p(z), operating directly via tap convolution[cite: 3, 4].
-  WbcicDecimatorFirRef<E> fir;          // Cross-check for floating-point math_engine[cite: 3]
-  WbcicDecimatorFirRef<E> fixed_fir;    // Cross-check for fixed_engine with quantized input[cite: 3]
-  WbcicDecimatorFirRef<E> memio_fir;    // Reference model for generating Verilog RTL golden vectors[cite: 3]
+  WbcicDeciFirRef<E> fir;          // Cross-check for floating-point math_engine[cite: 3]
+  WbcicDeciFirRef<E> fixed_fir;    // Cross-check for fixed_engine with quantized input[cite: 3]
+  WbcicDeciFirRef<E> memio_fir;    // Reference model for generating Verilog RTL golden vectors[cite: 3]
+  if (const auto taps = load_tap_config(ctx.arg.load_tap_json, false)) {
+    math_engine->update_hyperparams(*taps);
+    fixed_engine->update_hyperparams(*taps);
+    fir.update_hyperparams(*taps);
+    fixed_fir.update_hyperparams(*taps);
+    memio_fir.update_hyperparams(*taps);
+  }
 
   // Configure fixed-point hardware quantization & register pruning rules[cite: 3]
   WbcicQuantConfig<E> config;
@@ -519,22 +610,18 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
   if (config.enabled) 
     fixed_engine->set_quant_config(config);
 
-  const auto prefix = directory / ("wbcic_decimate_" + mode);
+  const auto case_dir = directory / ("wbcic_decimate_" + mode);
+  const auto prefix = case_dir / "WbCicDeciMathEngine";
 
   // 3. Diagnostics: Trace Files (.trace)
   //    Dumps internal sub-nodes (integrators, combs, compensator taps, scaling)
   //    per cycle for cycle-by-cycle waveform/pipeline debugging[cite: 3].
-  std::unique_ptr<TraceFile<E>> trace;
-  std::unique_ptr<TraceFile<E>> fixed_trace;
+  std::unique_ptr<OutputFile<E>> trace;
+  std::unique_ptr<OutputFile<E>> fixed_trace;
   std::unique_ptr<OutputFile<E>> decimator_csv;
-  if (ctx.arg.signal_trace) {
-    const auto path = (mode == "impulse" && !ctx.arg.signal_trace_file.empty())
-                      ? std::filesystem::path(ctx.arg.signal_trace_file) 
-                      : std::filesystem::path(prefix.string() + ".trace");
-    if (!path.parent_path().empty()) 
-      std::filesystem::create_directories(path.parent_path());
-    trace = std::make_unique<TraceFile<E>>(ctx);
-    trace->open(path.string());
+  std::map<std::string, std::unique_ptr<OutputFile<E>>> signal_mem;
+  if (ctx.arg.trace) {
+    trace = OutputFile<E>::open(ctx, prefix.string() + ".trace");
     trace->write_line("# M=" + std::to_string(E::m) + " K=" + std::to_string(E::k) +
                       " b=" + std::to_string(E::b) + " phase=0"
                       " H_fig3b(z)=-z^(-K/2)*H_p(z)");
@@ -543,11 +630,10 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
                       "; .mem uses E::Fxpt_T (SC_TRN/SC_WRAP)");
     trace->write_line("# accepted-input sample trace; low-rate nodes valid only when valid=1");
     if (config.enabled) {
-      fixed_trace = std::make_unique<TraceFile<E>>(ctx);
-      fixed_trace->open(prefix.string() + "_fixed.trace");
+      fixed_trace = OutputFile<E>::open(ctx, case_dir / "WbCicDeciFixedEngine.trace");
       fixed_trace->write_line("# quantized engine diagnostic; numeric values may lose precision in trace");
     }
-    decimator_csv = open_export(ctx, prefix.string() + ".csv");
+    decimator_csv = OutputFile<E>::open(ctx, prefix.string() + ".csv");
     decimator_csv->write_line("mode,input_index,input,output_valid,output_index,math_output,fir_output,"
                               "math_minus_fir,fixed_output,shared_integrator,upper_delay,upper_integrator,"
                               "upper_comb,upper_comp,upper_scale,lower_delay,lower_x2,branch_sum,post_comb,post_comp");
@@ -555,13 +641,6 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
 
   // 4. RTL Co-Simulation Exports (.mem)
   //    Exports hex test vectors for Verilog/SystemVerilog testbench ($readmemh)[cite: 3].
-  std::unique_ptr<OutputFile<E>> input_mem;
-  std::unique_ptr<OutputFile<E>> golden_mem;
-  if (ctx.arg.sv_trace) {
-    const auto mem_dir = ctx.arg.sv_trace_dir.empty() ? directory / "sv" : std::filesystem::path(ctx.arg.sv_trace_dir);
-    input_mem = open_export(ctx, mem_dir / ("wbcic_decimate_" + mode + "_input.mem"));
-    golden_mem = open_export(ctx, mem_dir / ("wbcic_decimate_" + mode + "_golden.mem"));
-  }
 
   std::size_t outputs = 0;
   double max_error = 0;
@@ -587,24 +666,41 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
     }
 
     const Eval_T sample = samples[n];
-    typename WbcicDecimatorFirRef<E>::StepResult mem_expected{};
+    typename WbcicDeciFirRef<E>::StepResult mem_expected{};
 
     // Output hex stimulus vector for RTL testbenches
-    if (input_mem) {
+    if (ctx.arg.trace) {
       // Quantize once with native IO precision (Fxpt_T) to guarantee that both
       // the reference FIR and RTL simulator see bit-identical input words[cite: 3].
       const Fxpt_T q_sample = sample;
-      write_syscfx_hexword<E>(*input_mem, q_sample);
+      write_signal_mem(ctx, case_dir, signal_mem, "WbCicDeciMathEngine", "input", q_sample);
+      if (config.enabled) {
+        write_signal_mem(ctx, case_dir, signal_mem, "WbCicDeciFixedEngine", "input", q_sample);
+      }
       mem_expected = memio_fir.step(static_cast<Eval_T>(q_sample.to_double()));
     }
 
     // Step 5.1: Evaluate Algorithmic Math Engine vs. Pure FIR Reference[cite: 3]
     const auto actual = math_engine->step(sample);
     const auto expected = fir.step(sample);
-
     if (trace) {
       trace->write_line("call=" + std::to_string(call_index) + " accepted=1 " +
-                        wbdeci_traceline(math_engine->get_last_trace(), "math_engine"));
+                        format_wbcic_decimator_trace(math_engine->get_last_trace(), "math_engine"));
+      const auto& t = math_engine->get_last_trace();
+      const auto write = [&](std::string_view name, double value) {
+        write_signal_mem(ctx, case_dir, signal_mem, "WbCicDeciMathEngine", name, value);
+      };
+      write_valid_mem(ctx, case_dir, signal_mem, "WbCicDeciMathEngine", actual.output_valid);
+      write("shared_integrator", t.shared_integrator);
+      write("upper_delay", t.upper_high_delay);
+      write("upper_integrator", t.upper_integrator);
+      if (actual.output_valid) {
+        write("upper_comb", t.upper_comb); write("upper_comp", t.upper_comp);
+        write("upper_scale", t.upper_scale); write("lower_delay", t.lower_delay);
+        write("lower_x2", t.lower_times_two); write("branch_sum", t.sum);
+        write("post_comb", t.post_comb); write("post_comp", t.post_comp);
+        write("output", t.output);
+      }
     }
     ++call_index;
 
@@ -617,7 +713,7 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
 
     // Step 5.2: Evaluate SystemC Fixed-Point Hardware Engine[cite: 3]
     typename Engine::StepResult fx_result{};
-    typename WbcicDecimatorFirRef<E>::StepResult fx_expected{};
+    typename WbcicDeciFirRef<E>::StepResult fx_expected{};
     if (config.enabled) {
       Eval_T q_sample = sample;
 
@@ -639,7 +735,21 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
 
       if (fixed_trace) {
         fixed_trace->write_line("call=" + std::to_string(call_index - 1) + " accepted=1 " +
-                                wbdeci_traceline(fixed_engine->get_last_trace(), "fixed"));
+                                format_wbcic_decimator_trace(fixed_engine->get_last_trace(), "fixed"));
+        const auto& t = fixed_engine->get_last_trace();
+        const auto write = [&](std::string_view name, double value) {
+          write_signal_mem(ctx, case_dir, signal_mem, "WbCicDeciFixedEngine", name, value);
+        };
+        write_valid_mem(ctx, case_dir, signal_mem, "WbCicDeciFixedEngine", fx_result.output_valid);
+        write("shared_integrator", t.shared_integrator); write("upper_delay", t.upper_high_delay);
+        write("upper_integrator", t.upper_integrator);
+        if (fx_result.output_valid) {
+          write("upper_comb", t.upper_comb); write("upper_comp", t.upper_comp);
+          write("upper_scale", t.upper_scale); write("lower_delay", t.lower_delay);
+          write("lower_x2", t.lower_times_two); write("branch_sum", t.sum);
+          write("post_comb", t.post_comb); write("post_comp", t.post_comp);
+          write("output", t.output);
+        }
       }
 
       // Check fixed-point engine pipeline synchronization[cite: 3]
@@ -681,15 +791,15 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
     }
 
     // (c) Write RTL Golden Output Memory Vector[cite: 3]
-    if (golden_mem) {
+    if (ctx.arg.trace) {
       if (!mem_expected.output_valid || mem_expected.input_index != expected.input_index) {
         throw std::runtime_error(mode + ": MEM/FIR phase mismatch");
       }
-      write_syscfx_hexword<E>(*golden_mem, mem_expected.output);
+      write_signal_mem(ctx, case_dir, signal_mem, "WbcicDeciFirRef", "output", mem_expected.output);
     }
 
     // Verbose console reporting for the first dozen outputs[cite: 3]
-    if (ctx.arg.trace_enabled && outputs <= 12) {
+    if (ctx.arg.trace && outputs <= 12) {
       Out(ctx) << "[WBCIC " << mode << "] n=" << n << " y=" << actual.output
                << " fir=" << expected.output << " err=" << static_cast<double>(error) << "\n";
     }
@@ -703,11 +813,11 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
     throw std::runtime_error(mode + ": count mismatch");
   }
 
-  if (trace) trace->close();
-  if (fixed_trace) fixed_trace->close();
+  if (trace) trace->close(ctx);
+  if (fixed_trace) fixed_trace->close(ctx);
   if (decimator_csv) decimator_csv->close(ctx);
-  if (input_mem) input_mem->close(ctx);
-  if (golden_mem) golden_mem->close(ctx);
+  close_signal_mem(ctx, signal_mem);
+  if (!ctx.arg.load_trace.empty()) compare_signal_mem(case_dir, ctx.arg.load_trace);
 
   Out(ctx) << "[WBCIC] PASS " << mode << " accepted=" << samples.size() << " outputs=" << outputs
            << " max_math_err=" << static_cast<double>(max_error)
@@ -716,24 +826,40 @@ void run_decimate_case(Context<E>& ctx, const std::filesystem::path& directory, 
 }
 
 template <typename E>
-void run_interpolate_case(Context<E>& ctx, const std::filesystem::path& directory, const std::string& mode) {
+void run_interpolate_case(Context<E>& ctx, const fs::path& directory, const std::string& mode) {
   using Eval_T = typename E::Eval_T;
-  using Engine = WbcicInterpolatorEngine<E>;
+  using Engine = WbCicInterpEngine<E>;
+  using Fxpt_T = typename E::Fxpt_T;
 
   const auto samples = make_test_input<E>(mode, true);
   auto math_engine = Engine::create(ctx, "wbcic_interpolate_math_" + mode);
   auto fixed_engine = Engine::create(ctx, "wbcic_interpolate_fixed_" + mode);
-  WbcicInterpolatorFirRef<E> fir;
-  WbcicInterpolatorFirRef<E> fixed_fir;
+  WbCicInterpFirRef<E> fir;
+  WbCicInterpFirRef<E> fixed_fir;
+  WbCicInterpFirRef<E> memio_fir;
+  if (const auto taps = load_tap_config(ctx.arg.load_tap_json, true)) {
+    math_engine->update_hyperparams(*taps);
+    fixed_engine->update_hyperparams(*taps);
+    fir.update_hyperparams(*taps);
+    fixed_fir.update_hyperparams(*taps);
+    memio_fir.update_hyperparams(*taps);
+  }
 
-  WbcicInterpolatorQuantConfig<E> config;
+  WbCicInterpQuantConfig<E> config;
   config.enabled = ctx.arg.fixedpoint_eval;
   if (config.enabled) fixed_engine->set_quant_config(config);
 
-  const auto prefix = directory / ("wbcic_interpolate_" + mode);
+  const auto case_dir = directory / ("wbcic_interpolate_" + mode);
+  const auto prefix = case_dir / "WbCicInterpMathEngine";
   std::unique_ptr<OutputFile<E>> interpolator_csv;
-  if (ctx.arg.signal_trace) {
-    interpolator_csv = open_export(ctx, prefix.string() + ".csv");
+  std::unique_ptr<OutputFile<E>> trace;
+  std::unique_ptr<OutputFile<E>> fixed_trace;
+  std::map<std::string, std::unique_ptr<OutputFile<E>>> signal_mem;
+  if (ctx.arg.trace) {
+    interpolator_csv = OutputFile<E>::open(ctx, prefix.string() + ".csv");
+    trace = OutputFile<E>::open(ctx, prefix.string() + ".trace");
+    trace->write_line("# low-rate input; phase=0..M-1 produces M high-rate samples, one line per output");
+    if (config.enabled) fixed_trace = OutputFile<E>::open(ctx, case_dir / "WbCicInterpFixedEngine.trace");
     interpolator_csv->write_line("mode,input_index,phase,output_index,input,math_output,fir_output,"
                                   "math_minus_fir,fixed_output,shared_comb,shared_comp,shared_scale,"
                                   "upper_comb,upper_comp,upper_scale,lower_delay,lower_x2,upper_insert,"
@@ -754,8 +880,21 @@ void run_interpolate_case(Context<E>& ctx, const std::filesystem::path& director
     }
 
     const Eval_T sample = samples[n];
+    typename WbCicInterpFirRef<E>::StepResult mem_expected{};
+    if (ctx.arg.trace) {
+      const Fxpt_T q_sample = sample;
+      write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpMathEngine", "input", q_sample);
+      if (config.enabled) {
+        write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpFixedEngine", "input", q_sample);
+      }
+      mem_expected = memio_fir.step(static_cast<Eval_T>(q_sample.to_double()));
+    }
     const auto actual = math_engine->step(sample);
     const auto expected = fir.step(sample);
+    if (ctx.arg.trace && (!mem_expected.input_accepted || mem_expected.input_index != expected.input_index ||
+                          mem_expected.output_index_begin != expected.output_index_begin)) {
+      throw std::runtime_error(mode + ": interpolator MEM/FIR block-index mismatch");
+    }
     if (!actual.input_accepted || !expected.input_accepted || actual.input_index != expected.input_index ||
         actual.output_index_begin != expected.output_index_begin) {
       throw std::runtime_error(mode + ": interpolator FIR block-index mismatch at n=" + std::to_string(n));
@@ -779,6 +918,56 @@ void run_interpolate_case(Context<E>& ctx, const std::filesystem::path& director
     }
 
     for (std::size_t phase = 0; phase < E::m; ++phase) {
+      if (ctx.arg.trace) {
+        const auto& low = math_engine->get_last_trace().low;
+        const auto& high = math_engine->get_last_trace().phases[phase];
+        const auto write = [&](std::string_view name, double value) {
+          write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpMathEngine", name, value);
+        };
+        if (phase == 0) {
+          write("shared_comb", low.shared_comb); write("shared_comp", low.shared_comp);
+          write("shared_scale", low.shared_scale); write("upper_comb", low.upper_comb);
+          write("upper_comp", low.upper_comp); write("upper_scale", low.upper_scale);
+          write("lower_delay", low.lower_delay); write("lower_x2", low.lower_times_two);
+        }
+        write("upper_insert", high.upper_insert); write("lower_insert", high.lower_insert);
+        write("upper_integrator", high.upper_integrator); write("upper_delay", high.upper_delay);
+        write("branch_sum", high.branch_sum); write("shared_integrator", high.shared_integrator);
+        write("output", actual.outputs[phase]);
+        write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpFirRef", "output", mem_expected.outputs[phase]);
+        std::ostringstream line;
+        line << std::setprecision(std::numeric_limits<double>::max_digits10)
+             << "n=" << n << " phase=" << phase << " m=" << high.output_index << " in=" << sample
+             << " shared_comb=" << low.shared_comb << " upper_comb=" << low.upper_comb
+             << " upper_integrator=" << high.upper_integrator << " branch_sum=" << high.branch_sum
+             << " out=" << actual.outputs[phase];
+        trace->write_line(line.str());
+        if (config.enabled) {
+          const auto& fixed_low = fixed_engine->get_last_trace().low;
+          const auto& fixed_high = fixed_engine->get_last_trace().phases[phase];
+          const auto write_fixed = [&](std::string_view name, double value) {
+            write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpFixedEngine", name, value);
+          };
+          if (phase == 0) {
+            write_fixed("shared_comb", fixed_low.shared_comb); write_fixed("shared_comp", fixed_low.shared_comp);
+            write_fixed("shared_scale", fixed_low.shared_scale); write_fixed("upper_comb", fixed_low.upper_comb);
+            write_fixed("upper_comp", fixed_low.upper_comp); write_fixed("upper_scale", fixed_low.upper_scale);
+            write_fixed("lower_delay", fixed_low.lower_delay); write_fixed("lower_x2", fixed_low.lower_times_two);
+          }
+          write_fixed("upper_insert", fixed_high.upper_insert); write_fixed("lower_insert", fixed_high.lower_insert);
+          write_fixed("upper_integrator", fixed_high.upper_integrator);
+          write_fixed("upper_delay", fixed_high.upper_delay);
+          write_fixed("branch_sum", fixed_high.branch_sum);
+          write_fixed("shared_integrator", fixed_high.shared_integrator);
+          write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpFixedEngine", "output", fixed.outputs[phase]);
+          std::ostringstream fixed_line;
+          fixed_line << std::setprecision(std::numeric_limits<double>::max_digits10)
+                     << "n=" << n << " phase=" << phase << " m=" << fixed_high.output_index
+                     << " shared_comb=" << fixed_low.shared_comb << " upper_integrator="
+                     << fixed_high.upper_integrator << " out=" << fixed.outputs[phase];
+          fixed_trace->write_line(fixed_line.str());
+        }
+      }
       const double error = std::fabs(static_cast<double>(actual.outputs[phase] - expected.outputs[phase]));
       max_math_error = std::max(max_math_error, error);
       if (!std::isfinite(error) || error > 2e-6) {
@@ -794,7 +983,7 @@ void run_interpolate_case(Context<E>& ctx, const std::filesystem::path& director
                                    std::to_string(n) + " phase=" + std::to_string(phase));
         }
       }
-      if (ctx.arg.trace_enabled && output_count < 16) {
+      if (ctx.arg.trace && output_count < 16) {
         Out(ctx) << "[WBCIC-I " << mode << "] n=" << n << " phase=" << phase
                  << " y=" << actual.outputs[phase] << " fir=" << expected.outputs[phase]
                  << " err=" << error << "\n";
@@ -815,6 +1004,10 @@ void run_interpolate_case(Context<E>& ctx, const std::filesystem::path& director
     throw std::runtime_error(mode + ": interpolator count mismatch");
   }
   if (interpolator_csv) interpolator_csv->close(ctx);
+  if (trace) trace->close(ctx);
+  if (fixed_trace) fixed_trace->close(ctx);
+  close_signal_mem(ctx, signal_mem);
+  if (!ctx.arg.load_trace.empty()) compare_signal_mem(case_dir, ctx.arg.load_trace);
   Out(ctx) << "[WBCIC-I] PASS " << mode << " inputs=" << samples.size() << " outputs=" << output_count
            << " max_math_err=" << max_math_error;
   if (config.enabled) Out(ctx) << " max_fixed_err=" << max_fixed_error;
@@ -824,22 +1017,24 @@ void run_interpolate_case(Context<E>& ctx, const std::filesystem::path& director
 }  // namespace wbcic_detail
 
 template <typename E>
-bool WbcicDecimatorEngine<E>::run_testbench(Context<E>& ctx) {
+bool WbCicDeciEngine<E>::run_testbench(Context<E>& ctx) {
   try {
-    // text_output selects the parent output directory for backward-compatible CLI.
-    const std::filesystem::path output_dir = !ctx.arg.text_output.empty()
-      ? std::filesystem::absolute(ctx.arg.text_output).parent_path()
-      : std::filesystem::path("wbcic_testvectors");
-    std::filesystem::create_directories(output_dir);
+    const fs::path output_dir = !ctx.arg.output.empty()
+      ? fs::path(ctx.arg.output)
+      : fs::path("wbcic_testvectors");
+    fs::create_directories(output_dir);
     if (ctx.arg.fixedpoint_tol < 0 || !std::isfinite(ctx.arg.fixedpoint_tol)) {
       throw std::invalid_argument("--fixedpoint-tol must be finite and nonnegative");
+    }
+    wbcic_detail::export_fir_taps<E>(ctx, output_dir, false);
+    if (!ctx.arg.load_trace.empty()) {
+      wbcic_detail::compare_signal_mem(output_dir / "wbcic_decimate", ctx.arg.load_trace);
     }
     for (const std::string mode : {"impulse", "constant", "multitone", "random"}) {
       wbcic_detail::run_decimate_case<E>(ctx, output_dir, mode);
     }
-    if (!WbcicInterpolatorEngine<E>::run_testbench(ctx)) return false;
-    Out(ctx) << "[WBCIC] PASS all M:1 and 1:M engine cases; .trace/.csv=" << ctx.arg.signal_trace
-             << " .mem=" << ctx.arg.sv_trace << "\n";
+    if (!WbCicInterpEngine<E>::run_testbench(ctx)) return false;
+    Out(ctx) << "[WBCIC] PASS all M:1 and 1:M engine cases; trace=" << ctx.arg.trace << "\n";
     return true;
   } catch (const std::exception& error) {
     Out(ctx) << "[WBCIC] FAIL: " << error.what() << "\n";
@@ -848,14 +1043,18 @@ bool WbcicDecimatorEngine<E>::run_testbench(Context<E>& ctx) {
 }
 
 template <typename E>
-bool WbcicInterpolatorEngine<E>::run_testbench(Context<E>& ctx) {
+bool WbCicInterpEngine<E>::run_testbench(Context<E>& ctx) {
   try {
-    const std::filesystem::path output_dir = !ctx.arg.text_output.empty()
-      ? std::filesystem::absolute(ctx.arg.text_output).parent_path()
-      : std::filesystem::path("wbcic_testvectors");
-    std::filesystem::create_directories(output_dir);
+    const fs::path output_dir = !ctx.arg.output.empty()
+      ? fs::path(ctx.arg.output)
+      : fs::path("wbcic_testvectors");
+    fs::create_directories(output_dir);
     if (ctx.arg.fixedpoint_tol < 0 || !std::isfinite(ctx.arg.fixedpoint_tol)) {
       throw std::invalid_argument("--fixedpoint-tol must be finite and nonnegative");
+    }
+    wbcic_detail::export_fir_taps<E>(ctx, output_dir, true);
+    if (!ctx.arg.load_trace.empty()) {
+      wbcic_detail::compare_signal_mem(output_dir / "wbcic_interpolate", ctx.arg.load_trace);
     }
     for (const std::string mode : {"impulse", "constant", "multitone", "random"}) {
       wbcic_detail::run_interpolate_case<E>(ctx, output_dir, mode);
@@ -870,17 +1069,17 @@ bool WbcicInterpolatorEngine<E>::run_testbench(Context<E>& ctx) {
 
 #ifdef ADPT_ENABLE_WBCIC_ENGINE
 using EngineArch = ADPT_TARGET;
-template bool WbcicDecimatorEngine<EngineArch>::run_testbench(Context<EngineArch>&);
-template std::unique_ptr<WbcicDecimatorEngine<EngineArch>>
-WbcicDecimatorEngine<EngineArch>::create(Context<EngineArch>&, std::string_view);
-template bool WbcicInterpolatorEngine<EngineArch>::run_testbench(Context<EngineArch>&);
-template std::unique_ptr<WbcicInterpolatorEngine<EngineArch>>
-WbcicInterpolatorEngine<EngineArch>::create(Context<EngineArch>&, std::string_view);
+template bool WbCicDeciEngine<EngineArch>::run_testbench(Context<EngineArch>&);
+template std::unique_ptr<WbCicDeciEngine<EngineArch>>
+WbCicDeciEngine<EngineArch>::create(Context<EngineArch>&, std::string_view);
+template bool WbCicInterpEngine<EngineArch>::run_testbench(Context<EngineArch>&);
+template std::unique_ptr<WbCicInterpEngine<EngineArch>>
+WbCicInterpEngine<EngineArch>::create(Context<EngineArch>&, std::string_view);
 // The independent CLI target has a different Context<E>; keep its instantiations
 // in this translation unit so the shared non-template definitions have one owner.
-template bool WbcicInterpolatorEngine<WbcicInterpolatorArch>::run_testbench(Context<WbcicInterpolatorArch>&);
-template std::unique_ptr<WbcicInterpolatorEngine<WbcicInterpolatorArch>>
-WbcicInterpolatorEngine<WbcicInterpolatorArch>::create(Context<WbcicInterpolatorArch>&, std::string_view);
+template bool WbCicInterpEngine<WbCicInterpArch>::run_testbench(Context<WbCicInterpArch>&);
+template std::unique_ptr<WbCicInterpEngine<WbCicInterpArch>>
+WbCicInterpEngine<WbCicInterpArch>::create(Context<WbCicInterpArch>&, std::string_view);
 #endif
 
 }  // namespace adptsysc

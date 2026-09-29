@@ -18,23 +18,19 @@ static const char helpmsg[] = R"(
 Options:
   --help
   -C DIR, --directory DIR
+  --input FILE                Load SyscMemory image (raw bytes or fixed-point hex .mem)
   -o FILE, --output FILE
-  --text-output FILE
   --chroot DIR
   --verbose
   --quick-exit / --no-quick-exit
   --run-testbench
-  --trace
-  --fixedpoint-eval
+  --trace                     Write .trace, per-signal .mem, and plotting .csv
+  --load-tap-json FILE        Load WBCIC tap hyperparameters from JSON
+  --fixedpoint-eval           Use fixed-point arithmetic; SyscMemory I/O uses hex .mem
   --fixedpoint-tol VALUE
   --fft / --ifft
-  --signal-trace [--signal-trace-file FILE]
-  --waveform [--waveform-file FILE]
-  --sv-trace [--sv-trace-dir DIR]
-  --load-file FILE
-  --textload-file FILE
-  --load-offset OFFSET
-  --oformat=[binary,hex]
+  --load-trace DIR             Compare individual .mem signals with DIR
+  --waveform                  Enable cycle-model VCD waveform
   --mem-read-delay-cycles N
   --mem-write-delay-cycles N
   -e TARGET, --emulation TARGET
@@ -59,7 +55,6 @@ read_response_file(Context<E>& ctx, std::string_view path, i64 depth) {
   std::vector<std::string_view> vec;
   MappedFile* mf = must_open_file(ctx, std::string(path));
   std::string_view data(reinterpret_cast<char*>(mf->data), mf->size);
-  mf->is_dependency = false;
 
   while (!data.empty()) {
     if (std::isspace(static_cast<unsigned char>(data[0]))) {
@@ -204,12 +199,14 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
       std::exit(0);
     }
 
-    if (read_arg("o") || read_arg("output")) {
+    if (read_arg("input")) {
+      ctx.arg.input = arg;
+    } else if (read_arg("o") || read_arg("output")) {
       ctx.arg.output = arg;
-    } else if (read_arg("text-output")) {
-      ctx.arg.text_output = arg;
     } else if (read_flag("trace")) {
-      ctx.arg.trace_enabled = true;
+      ctx.arg.trace = true;
+    } else if (read_arg("load-trace")) {
+      ctx.arg.load_trace = arg;
     } else if (read_flag("run-testbench")) {
       ctx.arg.run_testbench = true;
     } else if (read_flag("out-shared")) {
@@ -226,21 +223,8 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
       ctx.arg.compute_ifft = true;
     } else if (read_flag("fft")) {
       ctx.arg.compute_ifft = false;
-    } else if (read_flag("signal-trace")) {
-      ctx.arg.signal_trace = true;
-    } else if (read_arg("signal-trace-file")) {
-      ctx.arg.signal_trace = true;
-      ctx.arg.signal_trace_file = arg;
     } else if (read_flag("waveform")) {
       ctx.arg.waveform = true;
-    } else if (read_arg("waveform-file")) {
-      ctx.arg.waveform = true;
-      ctx.arg.waveform_file = arg;
-    } else if (read_flag("sv-trace")) {
-      ctx.arg.sv_trace = true;
-    } else if (read_arg("sv-trace-dir")) {
-      ctx.arg.sv_trace = true;
-      ctx.arg.sv_trace_dir = arg;
     } else if (read_arg("C") || read_arg("directory")) {
       ctx.arg.directory = arg;
     } else if (read_arg("chroot")) {
@@ -254,36 +238,14 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
       ctx.arg.color_diagnostics = false;
     } else if (read_flag("verbose")) {
       ctx.arg.verbose = true;
-    } else if (read_arg("thread-count")) {
-      ctx.arg.thread_count = parse_number(ctx, "thread-count", arg);
-    } else if (read_flag("threads")) {
-      ctx.arg.thread_count = 0;
-    } else if (read_flag("no-threads")) {
-      ctx.arg.thread_count = 1;
     } else if (read_arg("mem-read-delay-cycles")) {
       ctx.arg.mem_rddly_cycls = static_cast<int>(
           parse_number(ctx, "mem-read-delay-cycles", arg));
     } else if (read_arg("mem-write-delay-cycles")) {
       ctx.arg.mem_wrdly_cycls = static_cast<int>(
           parse_number(ctx, "mem-write-delay-cycles", arg));
-    } else if (read_arg("load-file")) {
-      ctx.arg.load_file = arg;
-    } else if (read_arg("textload-file") || read_arg("text-load-file")) {
-      ctx.arg.text_loadfile = arg;
-    } else if (read_arg("load-offset")) {
-      ctx.arg.load_offset = static_cast<int>(parse_number(ctx, "load-offset", arg));
-    } else if (read_arg("dependency-file")) {
-      ctx.arg.dependency_file = arg;
-    } else if (read_arg("oformat")) {
-      if (arg == "binary") {
-        ctx.arg.oformat_binary = true;
-        ctx.arg.oformat_hex = false;
-      } else if (arg == "hex") {
-        ctx.arg.oformat_binary = false;
-        ctx.arg.oformat_hex = true;
-      } else {
-        Fatal(ctx) << "--oformat: " << arg << " is not supported\n";
-      }
+    } else if (read_arg("load-tap-json")) {
+      ctx.arg.load_tap_json = arg;
     } else if (read_arg("e") || read_arg("emulation")) {
       if (arg == SyscMemArch::name) {
         ctx.arg.emulation = SyscMemArch::name;
@@ -295,10 +257,10 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
         ctx.arg.emulation = R2SdfFFTCycleArch::name;
       } else if (arg == OverlapSaveFdafCycleArch::name) {
         ctx.arg.emulation = OverlapSaveFdafCycleArch::name;
-      } else if (arg == WbcicDecimatorArch::name) {
-        ctx.arg.emulation = WbcicDecimatorArch::name;
-      } else if (arg == WbcicInterpolatorArch::name) {
-        ctx.arg.emulation = WbcicInterpolatorArch::name;
+      } else if (arg == WbCicDeciArch::name) {
+        ctx.arg.emulation = WbCicDeciArch::name;
+      } else if (arg == WbCicInterpArch::name) {
+        ctx.arg.emulation = WbCicInterpArch::name;
       } else {
         Fatal(ctx) << "unknown -e argument: " << arg << "\n";
       }
@@ -311,10 +273,8 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
     }
   }
 
-  if (!ctx.arg.chroot.empty() && !ctx.arg.dependency_file.empty()) {
-    ctx.arg.dependency_file = ctx.arg.chroot + "/" + ctx.arg.dependency_file;
-  }
   ctx.overwrite_output_file = !ctx.arg.out_shared;
+  if (!ctx.arg.load_trace.empty()) ctx.arg.trace = true;
   return remaining;
 }
 

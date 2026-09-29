@@ -903,7 +903,7 @@ TEST(ZPKToBiquadTest, NearStabilityBoundary) {
   float k = 0.1f;
   auto bq = zpk_to_biquad<float>(pairs, k);
 
-  // Coefficients should be computed without numerical issues
+  // WbCicCoeffs should be computed without numerical issues
   EXPECT_GT(bq.a0, 0.0f);
   EXPECT_LT(std::abs(bq.a1), 2.0f); // Reasonable range for stable filter
   EXPECT_LT(std::abs(bq.a2), 1.0f); // Should be < 1 for stability

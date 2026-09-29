@@ -88,7 +88,7 @@ public:
          std::size_t stage_idx,
          FFTFlowMode flow_mode,
          SyscMemory<E>* twiddle_mem,
-         std::shared_ptr<TraceFile<E>> tracefile = nullptr,
+         std::shared_ptr<OutputFile<E>> tracefile = nullptr,
          std::shared_ptr<R2SdfCtrlTLM<E>> ctrl = nullptr,
          bool use_ctrl = false);
 
@@ -98,11 +98,10 @@ public:
                 std::size_t stage_idx,
                 FFTFlowMode flow_mode,
                 SyscMemory<E>* twiddle_mem,
-                std::shared_ptr<TraceFile<E>> tracefile,
+                std::shared_ptr<OutputFile<E>> tracefile,
                 std::shared_ptr<R2SdfCtrlTLM<E>> ctrl,
                 bool use_ctrl);
 
-  void set_tracefile(std::shared_ptr<TraceFile<E>> tf);
   void set_ctrl(std::shared_ptr<R2SdfCtrlTLM<E>> ctrl);
   void allocate_state(Context<E>& ctx);
   void reset_state();
@@ -128,7 +127,7 @@ private:
   FFTFlowMode flow_mode = FFTFlowMode::DIT;
   SyscMemory<E>* twiddle_mem = nullptr;
   std::shared_ptr<R2SdfCtrlTLM<E>> ctrl;
-  std::shared_ptr<TraceFile<E>> tracefile;
+  std::shared_ptr<OutputFile<E>> tracefile;
   std::unique_ptr<ComplexShiftRegisterTLM<T>> shiftreg;
   std::unique_ptr<ComplexMultiplierTLM<T>> cmul;
   bool is_init = false;
@@ -158,6 +157,7 @@ public:
   
   // FFT receives frame transactions from its testbench.
   tlm_utils::simple_target_socket<R2SdfFFTTLM> targ_socket{"targ_socket"};
+  
   // FFT issues memory transactions to twiddle ROM.
   tlm_utils::simple_initiator_socket<R2SdfFFTTLM> twiddle_init_socket{"twiddle_init_socket"};
   std::size_t get_fftsize() const override;
@@ -203,7 +203,8 @@ private:
   std::unique_ptr<SyscMemory<E>> twiddle_mem;
   std::shared_ptr<R2SdfCtrlTLM<E>> ctrl;
   std::vector<std::unique_ptr<R2SdfStageTLM<E>>> r2sdfstgs;
-  std::shared_ptr<TraceFile<E>> tracefile;
+  std::shared_ptr<OutputFile<E>> tracefile;
+  Context<E>* trace_context = nullptr;
   std::vector<CxT> last_fftin;
   std::vector<CxT> last_fftout;
   bool is_init = false;

@@ -103,7 +103,6 @@ struct Context {
     // ------------------------------------------------------------
     bool quick_exit = true;
     bool noinhibit_exec = false;
-    i64 thread_count = 0;
 
     // ------------------------------------------------------------
     // Simulation / testbench control
@@ -125,22 +124,12 @@ struct Context {
     // Debug / trace output
     // ------------------------------------------------------------
 
-    // Existing human-readable model trace/log.
-    // Example: internal stage log, textual debug dump, etc.
-    bool trace_enabled = false;
-
-    // CSV/numerical trace for Python/debug comparison.
-    bool signal_trace = false;
-    std::string signal_trace_file;
-
-    // VCD waveform for GTKWave/SystemC waveform viewing.
+    // --trace writes .trace (human), .mem (one signal/file), and .csv (plotting).
+    bool trace = false;
+    // --load-trace DIR compares the generated .mem files against DIR.
+    std::string load_trace;
+    // --waveform is reserved for cycle-model VCD capture.
     bool waveform = false;
-    std::string waveform_file;
-
-    // SV/UVM regression export.
-    // Intended for $readmemh-loadable .mem files plus metadata.
-    bool sv_trace = false;
-    std::string sv_trace_dir;
 
     // ------------------------------------------------------------
     // File/path options
@@ -149,17 +138,11 @@ struct Context {
     std::string chroot;
     std::string rpaths;
 
-    std::string load_file;
-    std::string text_loadfile;
-    int load_offset = -1;
-
+    std::string input;
+    std::string load_tap_json;
     std::string output;
-    std::string text_output;
-    std::string dependency_file;
 
     bool out_shared = false;
-    bool oformat_binary = false;
-    bool oformat_hex = false;
 
     // ------------------------------------------------------------
     // Target / architecture selection
@@ -241,7 +224,6 @@ class MappedFile {
     mf->fd = -1;
     mf->owns_mapping = false;
     mf->given_fullpath = given_fullpath;
-    mf->is_dependency  = is_dependency;
     ctx.mf_pool.emplace_back(mf);
     return mf;
   }
@@ -262,7 +244,6 @@ class MappedFile {
   uint8_t* data = nullptr;
   std::size_t size = 0;
   bool given_fullpath = true;
-  bool is_dependency = true;
   int fd = -1;
   bool owns_mapping = true;
 };
@@ -295,8 +276,9 @@ MappedFile *must_open_file(Context<E> &ctx, std::string path) {
 template <typename E>
 class OutputFile {
 public:
+  // Creates parent directories automatically; all exports use this one entry point.
   static std::unique_ptr<OutputFile<E>>
-  open(Context<E>& ctx, std::string path, i64 filesize, mode_t perm);
+  open(Context<E>& ctx, const fs::path& path, i64 filesize = 1 << 20, mode_t perm = 0666);
 
   explicit OutputFile(std::string path_, i64 fsize, mode_t perm_)
       : path(std::move(path_)),
@@ -314,6 +296,7 @@ public:
   OutputFile& operator=(const OutputFile&) = delete;
 
   void close(Context<E>& ctx) {
+    if (closed) return;
     FILE* fp = nullptr;
 
     if (path == "-") {
@@ -333,19 +316,21 @@ public:
 
     const i64 nwrite = std::max<i64>(0, std::min(used_size, filesize));
 
-    if (buf && nwrite > 0) {
-      fwrite(buf, static_cast<std::size_t>(nwrite), 1, fp);
+    if (buf && nwrite > 0 && fwrite(buf, 1, static_cast<std::size_t>(nwrite), fp) !=
+                                 static_cast<std::size_t>(nwrite)) {
+      Fatal(ctx) << "cannot write " << path << ": " << errno_string();
     }
 
-    if (!buf2.empty()) {
-      fwrite(buf2.data(), buf2.size(), 1, fp);
+    if (!buf2.empty() && fwrite(buf2.data(), 1, buf2.size(), fp) != buf2.size()) {
+      Fatal(ctx) << "cannot write " << path << ": " << errno_string();
     }
 
     if (fp != stdout) {
-      fclose(fp);
+      if (fclose(fp) != 0) Fatal(ctx) << "cannot close " << path << ": " << errno_string();
     } else {
       fflush(fp);
     }
+    closed = true;
   }
 
   void set_used_size(i64 n) {
@@ -376,7 +361,7 @@ public:
 
     const auto* p = reinterpret_cast<const u8*>(data);
 
-    if (buf && used_size + static_cast<i64>(n) <= filesize) {
+    if (buf2.empty() && buf && n <= static_cast<std::size_t>(filesize - used_size)) {
       std::memcpy(buf + used_size, p, n);
       used_size += static_cast<i64>(n);
       return;
@@ -402,6 +387,12 @@ public:
     write_char('\n');
   }
 
+  void write_kvstr(std::string_view key, std::string_view value) {
+    write_text(key);
+    write_char('=');
+    write_line(value);
+  }
+
   u8* buf = nullptr;
   std::vector<u8> buf2;
   std::string path;
@@ -411,89 +402,9 @@ public:
 private:
   std::unique_ptr<u8[]> storage;
   mode_t perm = 0777;
+  bool closed = false;
 };
 
-
-template <typename E>
-class TraceFile {
-public:
-  explicit TraceFile(Context<E>& ctx_) : ctx(ctx_) {}
-
-  ~TraceFile() {
-    // Do not call Fatal() from destructor. User should close explicitly.
-  }
-
-  TraceFile(const TraceFile&) = delete;
-  TraceFile& operator=(const TraceFile&) = delete;
-
-  void open(std::string path, i64 filesize = 1 << 20, mode_t perm = 0777);
-
-  void close() {
-    if (outfile) {
-      outfile->close(ctx);
-      outfile.reset();
-    }
-
-    is_enabled = false;
-  }
-
-  bool enabled() const {
-    return is_enabled;
-  }
-
-  std::string_view get_trace_name() const {
-    return trace_name;
-  }
-
-  std::string_view get_trace_path() const {
-    return trace_path;
-  }
-
-  void write_line(std::string_view s) {
-    if (!is_enabled || !outfile) {
-      return;
-    }
-
-    outfile->write_line(s);
-  }
-
-  void write_text(std::string_view s) {
-    if (!is_enabled || !outfile) {
-      return;
-    }
-
-    outfile->write_text(s);
-  }
-
-  void write_kvstr(std::string_view key, std::string_view value) {
-    if (!is_enabled || !outfile) {
-      return;
-    }
-
-    std::string s;
-    s.reserve(key.size() + value.size() + 1);
-    s.append(key);
-    s.push_back('=');
-    s.append(value);
-
-    outfile->write_line(s);
-  }
-
-  template <typename T>
-  void write_kvnum(std::string_view key, const T& value) {
-    std::ostringstream oss;
-    oss << value;
-    write_kvstr(key, oss.str());
-  }
-
-private:
-  Context<E>& ctx;
-  std::unique_ptr<OutputFile<E>> outfile;
-  bool is_enabled = false;
-
-  std::string trace_name;
-  std::string trace_path;
-};
 
 template <typename E>
 std::string_view 

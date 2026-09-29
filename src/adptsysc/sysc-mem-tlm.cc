@@ -2,8 +2,10 @@
 #include <adptsysc/config.hh>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <sstream>
 #include <tlm>
@@ -13,7 +15,6 @@
 #include <adptsysc/common.hh>
 #include <memory>
 #include <adptsysc/sysc-mem-tlm.hh>
-#include <adptsysc/syscfx-utils.hh>
 #include <type_traits>
 
 namespace adptsysc {
@@ -30,7 +31,7 @@ public:
   tlm_utils::simple_initiator_socket<SyscMemoryTLMInitiator> init_socket;
   bool pass = true;
 
-  SyscMemoryTLMInitiator(sc_core::sc_module_name name) : sc_module(name) {
+  SyscMemoryTLMInitiator(sc_core::sc_module_name name, Context<E>& ctx) : sc_module(name), ctx(ctx) {
     SC_THREAD(run);
   }
 
@@ -136,13 +137,14 @@ public:
     write_trans(last_idx, static_cast<T>(1234));
     read_trans(last_idx, static_cast<T>(1234));
 
-    std::cout << sc_core::sc_time_stamp()
-              << " SyscMemory TLM testbench done, pass="
-              << (pass ? "true" : "false")
-              << "\n";
+    Out(ctx) << sc_core::sc_time_stamp() << " SyscMemory TLM testbench done, pass="
+             << (pass ? "true" : "false") << '\n';
 
     sc_core::sc_stop();
   }
+
+private:
+  Context<E>& ctx;
 };
 
 
@@ -193,15 +195,11 @@ template <typename E>
 bool SyscMemory<E>::run_testbench(Context<E>& ctx) {
   auto mem = SyscMemory<E>::create(ctx, "mem", 128);
 
-  if (!ctx.arg.load_file.empty()) {
+  if (!ctx.arg.input.empty()) {
     mem->load_from_file(ctx);
   }
 
-  if (!ctx.arg.text_loadfile.empty()) {
-    mem->load_from_text_file(ctx);
-  }
-
-  SyscMemoryTLMInitiator<E> tlm("tlm");
+  SyscMemoryTLMInitiator<E> tlm("tlm", ctx);
   tlm.init_socket.bind(mem->targ_socket);
 
   sc_core::sc_start();
@@ -210,10 +208,6 @@ bool SyscMemory<E>::run_testbench(Context<E>& ctx) {
 
   if (!ctx.arg.output.empty()) {
     mem->save_to_file(ctx);
-  }
-
-  if (!ctx.arg.text_output.empty()) {
-    mem->save_to_text_file(ctx);
   }
 
   return tlm.pass;
@@ -283,207 +277,81 @@ void SyscMemory<E>::deserialize(Context<E> &ctx, const json& data) {
 template <typename E>
 void
 SyscMemory<E>::load_from_file(Context<E>& ctx) {
-  // Raw binary load path.
-  //
-  // This is for native/POD memory images only.
-  // For SV/VCS-readable hex/bin text files, use load_from_text_file().
+  if (ctx.arg.input.empty()) 
+    Fatal(ctx) << "Cannot load memory: input path is empty";
+
+  // Fixed-point evaluation uses one Q-format hexadecimal word per line, matching $readmemh.
+  if (ctx.arg.fixedpoint_eval) {
+    std::ifstream input(ctx.arg.input);
+    if (!input) Fatal(ctx) << "Cannot open memory image: " << ctx.arg.input;
+
+    std::vector<T> values;
+    values.reserve(mem_size);
+    std::string line;
+    std::size_t line_number = 0;
+    while (std::getline(input, line)) {
+      ++line_number;
+      line = strip_space(std::move(line));
+      if (line.empty()) continue;
+
+      const std::string word = line.starts_with("0x") || line.starts_with("0X") ? line.substr(2) : line;
+      const bool is_hex_word = !word.empty() && word.size() <= (E::fx_word_bits + 3) / 4 &&
+        std::all_of(word.begin(), word.end(), [](unsigned char c) { return std::isxdigit(c) != 0; });
+      if (!is_hex_word || values.size() >= mem_size) {
+        Fatal(ctx) << "Invalid or extra hex memory word at " << ctx.arg.input << ':' << line_number;
+      }
+      values.push_back(static_cast<T>(archsyscfx_from_hexword<E>(word)));
+    }
+    if (!input.eof() || values.size() != mem_size) {
+      Fatal(ctx) << "Memory image must contain exactly " << mem_size << " hex words: " << ctx.arg.input;
+    }
+    std::copy(values.begin(), values.end(), mem_data.get());
+    if (ctx.arg.verbose) Out(ctx) << "Loaded " << mem_size << " fixed-point hex words from " << ctx.arg.input;
+    return;
+  }
+
   if constexpr (!std::is_trivially_copyable_v<T>) {
-    Fatal(ctx) << "Raw binary load is only supported for trivially-copyable "
-                  "memory element types. Use load_from_text_file() instead.";
+    Fatal(ctx) << "Raw binary memory loading requires trivially copyable elements; use --fixedpoint-eval for hex .mem";
   } else {
-    MappedFile* mf = open_file(ctx, ctx.arg.load_file);
-
-    if (!mf) {
-      Fatal(ctx) << "Cannot open file for memory load: " << ctx.arg.load_file;
+    if (mem_size > static_cast<std::size_t>(std::numeric_limits<i64>::max()) / sizeof(T)) {
+      Fatal(ctx) << "Memory image byte count exceeds supported size";
     }
-
-    const i64 offset = ctx.arg.load_offset < 0 ? 0 : ctx.arg.load_offset;
     const i64 nbytes = static_cast<i64>(mem_size * sizeof(T));
-
-    if (offset < 0) {
-      Fatal(ctx) << "Invalid negative load offset";
-    }
-
-    if (offset + nbytes > mf->size) {
-      Fatal(ctx) << "File too small for memory load";
-    }
-
-    if (nbytes > 0) {
-      std::memcpy(mem_data.get(),
-                  mf->data + offset,
-                  static_cast<std::size_t>(nbytes));
-    }
-
-    if (ctx.arg.verbose) {
-      Out(ctx) << "Loaded " << mem_size
-               << " raw elements from " << ctx.arg.load_file;
-    }
+    MappedFile* file = open_file(ctx, ctx.arg.input);
+    if (!file) Fatal(ctx) << "Cannot open memory image: " << ctx.arg.input;
+    if (file->size != nbytes) Fatal(ctx) << "Raw memory image size mismatch: expected " << nbytes << " bytes";
+    if (nbytes > 0) std::memcpy(mem_data.get(), file->data, static_cast<std::size_t>(nbytes));
+    if (ctx.arg.verbose) Out(ctx) << "Loaded " << mem_size << " raw elements from " << ctx.arg.input;
   }
 }
-
 
 template <typename E>
 void
 SyscMemory<E>::save_to_file(Context<E>& ctx) {
-  // Raw binary save path.
-  //
-  // This preserves the original behavior of save_to_file():
-  //   mem_data bytes -> ctx.arg.output
-  //
-  // For SV-readable hex/bin text output, use save_to_text_file().
-  if (ctx.arg.output.empty()) {
-    Fatal(ctx) << "Cannot save memory: output path is empty";
+  if (ctx.arg.output.empty()) Fatal(ctx) << "Cannot save memory: output path is empty";
+
+  if (ctx.arg.fixedpoint_eval) {
+    auto output = OutputFile<E>::open(ctx, ctx.arg.output);
+    for (std::size_t i = 0; i < mem_size; ++i) {
+      output->write_line(archval_to_syscfx_hexword<E>(mem_data[i]));
+    }
+    output->close(ctx);
+    if (ctx.arg.verbose) Out(ctx) << "Saved " << mem_size << " fixed-point hex words to " << ctx.arg.output;
+    return;
   }
 
   if constexpr (!std::is_trivially_copyable_v<T>) {
-    Fatal(ctx) << "Raw binary save is only supported for trivially-copyable "
-                  "memory element types. Use save_to_text_file() instead.";
+    Fatal(ctx) << "Raw binary memory saving requires trivially copyable elements; use --fixedpoint-eval for hex .mem";
   } else {
+    if (mem_size > static_cast<std::size_t>(std::numeric_limits<i64>::max()) / sizeof(T)) {
+      Fatal(ctx) << "Memory image byte count exceeds supported size";
+    }
     const i64 nbytes = static_cast<i64>(mem_size * sizeof(T));
-
-    ctx.output_file = OutputFile<E>::open(ctx, ctx.arg.output, nbytes, 0777);
-
-    if (!ctx.output_file) {
-      Fatal(ctx) << "Cannot create OutputFile for memory saving";
-    }
-
-    if (nbytes > 0) {
-      ctx.output_file->write_bytes(mem_data.get(), static_cast<std::size_t>(nbytes));
-      ctx.buf = ctx.output_file->buf;
-    }
-
-    ctx.output_file->close(ctx);
-
-    if (ctx.arg.verbose) {
-      Out(ctx) << "Saved " << mem_size
-               << " raw elements, " << nbytes
-               << " bytes to " << ctx.arg.output;
-    }
-  }
-}
-
-template <typename E>
-void SyscMemory<E>::save_to_text_file(Context<E>& ctx) {
-  // Text save path.
-  //
-  // Modes:
-  //   --oformat=hex
-  //       arch value -> E::Fxpt_T -> SystemC to_hex() word
-  //       suitable for SV $readmemh
-  //
-  //   --oformat=binary
-  //       arch value -> E::Fxpt_T -> SystemC to_bin() word
-  //       suitable for SV $readmemb
-  //
-  //   default
-  //       decimal text
-  if (ctx.arg.text_output.empty()) {
-    Fatal(ctx) << "Cannot save memory text: text output path is empty";
-  }
-
-  ctx.output_file = OutputFile<E>::open(ctx, ctx.arg.text_output, 1 << 20, 0777);
-
-  if (!ctx.output_file) {
-    Fatal(ctx) << "Cannot open file for memory text saving: "
-               << ctx.arg.text_output;
-  }
-
-  for (std::size_t i = 0; i < mem_size; ++i) {
-    if (ctx.arg.oformat_hex) {
-      ctx.output_file->write_line(archval_to_syscfx_hexword<E>(mem_data[i]));
-
-    } else if (ctx.arg.oformat_binary) {
-      ctx.output_file->write_line(archval_to_syscfx_binword<E>(mem_data[i]));
-
-    } else {
-      std::ostringstream oss;
-      oss << mem_data[i];
-      ctx.output_file->write_line(oss.str());
-    }
-  }
-
-  ctx.output_file->close(ctx);
-
-  if (ctx.arg.verbose) {
-    const char* mode =
-        ctx.arg.oformat_hex    ? "hex fixed-point text"
-      : ctx.arg.oformat_binary ? "binary fixed-point text"
-                               : "decimal text";
-
-    Out(ctx) << "Saved " << mem_size
-             << " elements as " << mode
-             << " to " << ctx.arg.text_output;
-  }
-}
-
-template <typename E>
-void SyscMemory<E>::load_from_text_file(Context<E>& ctx) {
-  // Text load path.
-  //
-  // Modes:
-  //   --oformat=hex
-  //       parse line as SV-style fixed-point hex word
-  //       line -> E::Fxpt_T -> T
-  //
-  //   --oformat=binary
-  //       parse line as SV-style fixed-point binary word
-  //       line -> E::Fxpt_T -> T
-  //
-  //   default
-  //       parse decimal text
-  if (ctx.arg.text_loadfile.empty()) {
-    Fatal(ctx) << "Cannot load memory text: text load path is empty";
-  }
-
-  std::ifstream ifs(ctx.arg.text_loadfile);
-
-  if (!ifs) {
-    Fatal(ctx) << "Cannot open file for memory text loading: "
-               << ctx.arg.text_loadfile;
-  }
-
-
-  std::size_t i = 0;
-  std::string line;
-
-  while (i < mem_size && std::getline(ifs, line)) {
-    line = strip_space(std::move(line));
-
-    if (line.empty()) {
-      continue;
-    }
-
-    if (ctx.arg.oformat_hex) {
-      typename E::Fxpt_T q = archsyscfx_from_hexword<E>(line);
-      mem_data[i++] = static_cast<T>(q);
-
-    } else if (ctx.arg.oformat_binary) {
-      typename E::Fxpt_T q = archsyscfx_from_binword<E>(line);
-      mem_data[i++] = static_cast<T>(q);
-
-    } else {
-      if constexpr (std::is_integral_v<T>) {
-        if constexpr (std::is_signed_v<T>) {
-          mem_data[i++] = static_cast<T>(std::stoll(line, nullptr, 0));
-        } else {
-          mem_data[i++] = static_cast<T>(std::stoull(line, nullptr, 0));
-        }
-      } else {
-        mem_data[i++] = static_cast<T>(std::stod(line));
-      }
-    }
-  }
-
-  if (ctx.arg.verbose) {
-    if (i != mem_size) {
-      Out(ctx) << "Warning: Only loaded " << i
-               << " elements from text file "
-               << ctx.arg.text_loadfile;
-    } else {
-      Out(ctx) << "Loaded " << mem_size
-               << " elements from text file "
-               << ctx.arg.text_loadfile;
-    }
+    auto output = OutputFile<E>::open(ctx, ctx.arg.output, nbytes);
+    if (nbytes > 0) 
+      output->write_bytes(mem_data.get(), static_cast<std::size_t>(nbytes));
+    output->close(ctx);
+    if (ctx.arg.verbose) Out(ctx) << "Saved " << mem_size << " raw elements to " << ctx.arg.output;
   }
 }
 

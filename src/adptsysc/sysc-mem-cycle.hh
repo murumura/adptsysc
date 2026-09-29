@@ -4,7 +4,7 @@
 
 #include <adptsysc/adptsysc.hh>
 #include <adptsysc/object.hh>
-#include <adptsysc/syscfx-utils.hh>
+#include <adptsysc/common.hh>
 
 #include <algorithm>
 #include <cstddef>
@@ -54,8 +54,6 @@ public:
 
   void clear(T value = T(0)) { std::fill(mem.begin(), mem.end(), value); }
 
-  void load_text(Context<E>& ctx, const std::string& path, bool hex);
-  void save_text(Context<E>& ctx, const std::string& path, bool hex) const;
 
 private:
   std::vector<T> mem;

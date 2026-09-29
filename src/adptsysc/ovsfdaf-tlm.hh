@@ -50,8 +50,7 @@ public:
 
   static bool run_testbench(Context<E>& ctx);
 
-  tlm_utils::simple_target_socket<OverlapSaveFdafTLM> targ_socket{
-      "targ_socket"};
+  tlm_utils::simple_target_socket<OverlapSaveFdafTLM> targ_socket{"targ_socket"};
 
   void update_hyperparams(const json& params) override;
   json get_hyperparams() const override;

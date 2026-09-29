@@ -11,7 +11,7 @@
 #include <tlm_utils/simple_target_socket.h>
 #include <tlm_utils/simple_initiator_socket.h>
 #include <adptsysc/sysc-r2sdffft-tlm.hh>
-#include <adptsysc/syscfx-utils.hh>
+#include <adptsysc/common.hh>
 
 namespace adptsysc {
 
@@ -169,7 +169,7 @@ R2SdfStageTLM<E>::create(Context<E>& ctx,
                          std::size_t std_idx,
                          FFTFlowMode fm,
                          SyscMemory<E>* twdlmem,
-                         std::shared_ptr<TraceFile<E>> tf,
+                         std::shared_ptr<OutputFile<E>> tf,
                          std::shared_ptr<R2SdfCtrlTLM<E>> ctrl,
                          bool use_ctrl) {
   return std::unique_ptr<R2SdfStageTLM<E>>(
@@ -184,7 +184,7 @@ R2SdfStageTLM<E>::R2SdfStageTLM(Context<E>&,
                                 std::size_t std_idx,
                                 FFTFlowMode fm,
                                 SyscMemory<E>* twdlmem,
-                                std::shared_ptr<TraceFile<E>> tf,
+                                std::shared_ptr<OutputFile<E>> tf,
                                 std::shared_ptr<R2SdfCtrlTLM<E>> ctrl,
                                 bool use_ctrl)
     : sc_core::sc_module(name),
@@ -195,11 +195,6 @@ R2SdfStageTLM<E>::R2SdfStageTLM(Context<E>&,
       tracefile(tf),
       ctrl(ctrl),
       use_ctrl(use_ctrl) {}
-
-template <typename E>
-void R2SdfStageTLM<E>::set_tracefile(std::shared_ptr<TraceFile<E>> tf) {
-  tracefile = tf;
-}
 
 template <typename E>
 void R2SdfStageTLM<E>::set_ctrl(std::shared_ptr<R2SdfCtrlTLM<E>> c) {
@@ -390,8 +385,8 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
     throw std::invalid_argument("R2SdfStageTLM input size mismatch");
   }
 
-  auto wbdeci_traceline = [&](const std::string& s) {
-    if (tracefile && tracefile->enabled()) {
+  auto write_fft_trace_line = [&](const std::string& s) {
+    if (tracefile) {
       tracefile->write_line(s);
     }
   };
@@ -418,7 +413,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
         << " ctrl_mode=" << (ctrl_mode ? 1 : 0)
         << " tw_slot=" << tw_slot
         << " inverse=" << (inverse ? 1 : 0);
-    wbdeci_traceline(oss.str());
+    write_fft_trace_line(oss.str());
   }
 
   for (std::size_t base = 0; base < fft_size; base += span) {
@@ -426,7 +421,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
       std::ostringstream oss;
       oss << "[STAGE " << stage_idx << "] base=" << base
           << " clear shiftreg";
-      wbdeci_traceline(oss.str());
+      write_fft_trace_line(oss.str());
     }
 
     shiftreg_clear_tlm();
@@ -441,7 +436,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
           << " base=" << base
           << " i=" << i
           << " in=" << plaincmplx_to_string(pin);
-      wbdeci_traceline(oss.str());
+      write_fft_trace_line(oss.str());
     }
 
     // process second half
@@ -491,7 +486,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
             << " ctrl_twdl_idx=" << twdl_idx_ctrl
             << " fallback_use_twdl=" << (use_twdl_fallback ? 1 : 0)
             << " fallback_twdl_idx=" << twdl_idx_fallback;
-        wbdeci_traceline(oss.str());
+        write_fft_trace_line(oss.str());
       }
 
       bool use_twdl = false;
@@ -518,7 +513,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
             << " use_twdl=" << (use_twdl ? 1 : 0)
             << " twdl_idx=" << twdl_idx
             << " tw_source=" << tw_source;
-        wbdeci_traceline(oss.str());
+        write_fft_trace_line(oss.str());
       }
 
       if (flow_mode == FFTFlowMode::DIT) {
@@ -537,7 +532,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
               << " w=" << stdcmplx_to_string(w)
               << " b_plain=" << plaincmplx_to_string(to_plain(b))
               << " t=" << stdcmplx_to_string(t);
-          wbdeci_traceline(oss.str());
+          write_fft_trace_line(oss.str());
         }
 
         out[base + i]        = a + t;
@@ -549,7 +544,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
             << " i=" << i
             << " out_lo=" << stdcmplx_to_string(out[base + i])
             << " out_hi=" << stdcmplx_to_string(out[base + half + i]);
-        wbdeci_traceline(oss.str());
+        write_fft_trace_line(oss.str());
 
       } else {
         const CxT sum  = a + b;
@@ -572,7 +567,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
               << " diff=" << stdcmplx_to_string(diff)
               << " w=" << stdcmplx_to_string(w)
               << " diff_tw=" << stdcmplx_to_string(diff_tw);
-          wbdeci_traceline(oss.str());
+          write_fft_trace_line(oss.str());
         }
 
         out[base + i]        = sum;
@@ -584,7 +579,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
             << " i=" << i
             << " out_lo=" << stdcmplx_to_string(out[base + i])
             << " out_hi=" << stdcmplx_to_string(out[base + half + i]);
-        wbdeci_traceline(oss.str());
+        write_fft_trace_line(oss.str());
       }
     }
   }
@@ -592,7 +587,7 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
   {
     std::ostringstream oss;
     oss << "[STAGE " << stage_idx << "] end";
-    wbdeci_traceline(oss.str());
+    write_fft_trace_line(oss.str());
   }
 }
 
@@ -623,14 +618,14 @@ R2SdfFFTTLM<E>::R2SdfFFTTLM(Context<E>& ctx,
       fft_dir(fd),
       scale_each_stage(E::scale_each_stage),
       use_ctrl(E::use_ctrl) {
-  if (ctx.arg.trace_enabled) {
-    tracefile = std::make_shared<TraceFile<E>>(ctx);
+  trace_context = &ctx;
+  if (ctx.arg.trace) {
 
     // --output belongs to normal model output. Keep the diagnostic trace
     // independent until a dedicated --trace-file option is added.
-    const std::string path = std::string(this->name()) + "_trace.log";
+    const std::string path = std::string("R2SdfFFTTLM.") + this->name() + ".trace";
 
-    tracefile->open(path, 1 << 20, 0777);
+    tracefile = std::shared_ptr<OutputFile<E>>(OutputFile<E>::open(ctx, path));
     tracefile->write_line("=== R2SdfFFTTLM trace start ===");
     tracefile->write_kvstr("name", this->name());
     tracefile->write_kvstr("fft_size", std::to_string(fft_size));
@@ -646,8 +641,8 @@ R2SdfFFTTLM<E>::R2SdfFFTTLM(Context<E>& ctx,
 }
 template <typename E>
 R2SdfFFTTLM<E>::~R2SdfFFTTLM() {
-  if (tracefile && tracefile->enabled()) {
-    tracefile->close();
+  if (tracefile) {
+    tracefile->close(*trace_context);
   }
 }
 
@@ -1073,7 +1068,7 @@ void R2SdfFFTTLM<E>::process_frame(const VecC& in,
     VecC nxt;
     self->r2sdfstgs[s]->process_block(cur, nxt, inverse);
 
-    if (tracefile && tracefile->enabled()) {
+    if (tracefile) {
       std::ostringstream oss;
       oss << "[FFT] stage=" << s
           << " inverse=" << (inverse ? 1 : 0)
@@ -1448,8 +1443,8 @@ bool R2SdfFFTTLM<E>::run_testbench(Context<E>& ctx) {
 
   dut->dump_state(ctx, "end-of-testbench");
 
-  if (dut->tracefile && dut->tracefile->enabled()) {
-    dut->tracefile->close();
+  if (dut->tracefile) {
+    dut->tracefile->close(ctx);
   }
 
   return tb.pass;

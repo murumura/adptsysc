@@ -176,59 +176,11 @@ Example:
 
 ---
 
-### `--thread-count=<n>`
-
-Set the number of worker threads to `<n>`.
-
-Example:
-
-```bash
-./build/bin/adptsysc --thread-count=4
-```
-
----
-
-### `--threads`
-
-Enable multi-threading with the default thread count.
-
-Example:
-
-```bash
-./build/bin/adptsysc --threads
-```
-
----
-
-### `--threads=<n>`
-
-Set the number of worker threads to `<n>`.
-
-Example:
-
-```bash
-./build/bin/adptsysc --threads=4
-```
-
----
-
-### `--no-threads`
-
-Force single-threaded execution.
-
-Example:
-
-```bash
-./build/bin/adptsysc --no-threads
-```
-
----
-
 ## Input / Output Options
 
 ### `-o <file>`, `--output=<file>`
 
-Set binary/raw output filename.
+Set the output image path. The `syscmem` TLM target writes raw `Eval_T` bytes by default and hex fixed-point `.mem` with `--fixedpoint-eval`. The `syscmem_cycle` target always stores fixed-point values and writes hex `.mem`. WBCIC uses this path as an output directory.
 
 Examples:
 
@@ -238,30 +190,6 @@ Examples:
 
 ```bash
 ./build/bin/adptsysc --output=out.bin
-```
-
----
-
-### `--text-output=<file>`
-
-Set text output filename for memory dumps or SV-readable text output.
-
-Example:
-
-```bash
-./build/bin/adptsysc --text-output=out.mem
-```
-
----
-
-### `--dependency-file=<file>`
-
-Write Makefile-style dependency rules to `<file>`.
-
-Example:
-
-```bash
-./build/bin/adptsysc --dependency-file=deps.d
 ```
 
 ---
@@ -280,77 +208,23 @@ Example:
 
 ## File I/O Options
 
-### `--load-file=<file>`
+### `--input=<file>`
 
-Load memory contents from a raw binary file.
-
-Example:
+Load exactly 128 `syscmem` TLM elements before the testbench starts. Without `--fixedpoint-eval`, the file is raw `Eval_T` bytes. With `--fixedpoint-eval`, the file contains one `E::Fxpt_T` hex word per line and is compatible with `$readmemh`. Incomplete or extra data is rejected.
 
 ```bash
-./build/bin/adptsysc --load-file=init.bin
+./build/bin/adptsysc --run-testbench -e syscmem --input=init.bin --output=out.bin
+./build/bin/adptsysc --run-testbench -e syscmem --fixedpoint-eval --input=init.mem --output=out.mem
 ```
 
 ---
 
-### `--text-load-file=<file>`
+### `--load-tap-json=<file>`
 
-Load memory contents from a text-format file.
-
-Example:
+Load WBCIC decimator/interpolator FIR coefficients from JSON through `update_hyperparams`.
 
 ```bash
-./build/bin/adptsysc --text-load-file=init.mem
-```
-
-Older aliases may also be supported depending on the parser:
-
-```bash
---textload-file=<file>
---text-loadfile=<file>
-```
-
----
-
-### `--load-offset=<offset>`
-
-Load file contents starting at byte offset `<offset>`.
-
-Examples:
-
-```bash
-./build/bin/adptsysc --load-offset=256
-```
-
-```bash
-./build/bin/adptsysc --load-offset=0x100
-```
-
----
-
-### `--oformat=<binary|hex>`
-
-Set memory dump or text-load interpretation format.
-
-Supported values:
-
-- `binary`
-- `hex`
-
-For raw binary output, `binary` means raw bytes.
-
-For text output with SystemC fixed-point export:
-
-- `hex` writes `$readmemh`-compatible words
-- `binary` writes `$readmemb`-compatible words
-
-Examples:
-
-```bash
-./build/bin/adptsysc --oformat=hex
-```
-
-```bash
-./build/bin/adptsysc --oformat=binary
+./build/bin/adptsysc --run-testbench -e wideband_cic_decimator_engine --load-tap-json=taps.json
 ```
 
 ---
@@ -477,95 +351,13 @@ Example:
 
 ---
 
-### `--trace`
+### `--trace`, `--load-trace DIR`, `--waveform`
 
-Enable internal trace/debug log generation.
-
-Example:
+`--trace` writes WBCIC `.trace` for manual debug, one `.mem` per signal for comparison, and `.csv` for Python plots. Tap ROM exports use `.mem` plus tap hyperparameters in `.json`. `--load-trace DIR` compares each new MEM word with files under `DIR` and enables tracing automatically. `--waveform` reserves VCD capture for cycle models. See [Trace and JSON interface](../README.md) for paths, naming, and Q formats.
 
 ```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm --trace --verbose
-```
-
----
-
-### `--signal-trace`
-
-Enable numerical signal trace output.
-
-Example:
-
-```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm --signal-trace --verbose
-```
-
----
-
-### `--signal-trace-file=<file>`
-
-Write numerical signal trace output to `<file>`.
-
-Example:
-
-```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm \
-  --signal-trace-file=r2sdf_fft.csv \
-  --verbose
-```
-
----
-
-### `--waveform`
-
-Enable waveform dumping.
-
-Example:
-
-```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm --waveform --verbose
-```
-
----
-
-### `--waveform-file=<file>`
-
-Write waveform output to `<file>`.
-
-Example:
-
-```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm \
-  --waveform-file=r2sdf_fft.vcd \
-  --verbose
-```
-
----
-
-### `--sv-trace-dir=<dir>`
-
-Write SV/VCS-loadable trace files to `<dir>`.
-
-This is intended for SystemVerilog regression comparison using `$readmemh` or `$readmemb`.
-
-Example:
-
-```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm \
-  --sv-trace-dir=trace/r2sdf_fft \
-  --verbose
-```
-
-Expected output style:
-
-```text
-trace/r2sdf_fft/
-  input_re.mem
-  input_im.mem
-  golden_re.mem
-  golden_im.mem
-  dut_re.mem
-  dut_im.mem
-  meta.json
+./build/bin/adptsysc --run-testbench -e wideband_cic_decimator_engine --trace -o build/wbcic_testvectors
+./build/bin/adptsysc --run-testbench -e wideband_cic_decimator_engine --load-trace prior/wbcic_testvectors
 ```
 
 ---
@@ -675,57 +467,10 @@ Example:
 
 ---
 
-### Run R2SDF FFT TLM testbench with CSV signal trace
+### Load a raw binary memory image
 
 ```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm \
-  --signal-trace-file=r2sdf_fft.csv \
-  --verbose
-```
-
----
-
-### Run R2SDF FFT TLM testbench with VCD waveform
-
-```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm \
-  --waveform-file=r2sdf_fft.vcd \
-  --verbose
-```
-
----
-
-### Run R2SDF FFT TLM testbench and export SV/VCS regression traces
-
-```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm \
-  --sv-trace-dir=trace/r2sdf_fft \
-  --verbose
-```
-
----
-
-### Run R2SDF IFFT TLM testbench with fixed-point compare, CSV, waveform, and SV trace
-
-```bash
-./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm \
-  --ifft \
-  --fixedpoint-eval \
-  --fixedpoint-tol=1e-2 \
-  --signal-trace-file=r2sdf_ifft.csv \
-  --waveform-file=r2sdf_ifft.vcd \
-  --sv-trace-dir=trace/r2sdf_ifft \
-  --verbose
-```
-
----
-
-### Load raw binary memory at offset
-
-```bash
-./build/bin/adptsysc \
-  --load-file=init.bin \
-  --load-offset=0x100
+./build/bin/adptsysc --run-testbench -e syscmem --input=init.bin --output=final.bin
 ```
 
 ---
@@ -733,10 +478,7 @@ Example:
 ### Save SystemC fixed-point memory as `$readmemh` text
 
 ```bash
-./build/bin/adptsysc \
-  -e syscmem \
-  --text-output=fixed_dump.mem \
-  --oformat=hex
+./build/bin/adptsysc --run-testbench -e syscmem --fixedpoint-eval --output=fixed_dump.mem
 ```
 
 SystemVerilog:
@@ -747,19 +489,17 @@ $readmemh("fixed_dump.mem", mem);
 
 ---
 
-### Save SystemC fixed-point memory as `$readmemb` text
+### Load SystemC fixed-point memory from `$readmemh` text
 
 ```bash
-./build/bin/adptsysc \
-  -e syscmem \
-  --text-output=fixed_dump.mem \
-  --oformat=binary
+./build/bin/adptsysc --run-testbench -e syscmem --fixedpoint-eval \
+  --input=initial.mem --output=final.mem
 ```
 
 SystemVerilog:
 
 ```systemverilog
-$readmemb("fixed_dump.mem", mem);
+$readmemh("final.mem", mem);
 ```
 
 ---
@@ -821,15 +561,8 @@ static constexpr int fx_frac_bits = fx_word_bits - fx_integer_bits;
 static constexpr bool fx_signed = true;
 ```
 
-For SV/VCS text export:
-
-```text
---oformat=hex
-  writes hex words for $readmemh
-
---oformat=binary
-  writes binary words for $readmemb
-```
+For `syscmem` TLM, `--fixedpoint-eval --output=image.mem` writes Q-format hexadecimal words for `$readmemh`.
+The same flag selects hex `.mem` for `--input`; otherwise these paths use raw `Eval_T` bytes.
 
 Do not use raw C++ object bytes for `sc_fixed` regression comparison.
 

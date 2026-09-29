@@ -38,7 +38,7 @@ FFT_FX_TOL ?= 1e-2
 WBCIC_FX_TOL ?= 1e-2
 WBCIC_OUT ?= $(cur_dir)/build/wbcic_testvectors
 WBCIC_OUT_FX ?= $(WBCIC_OUT)/fixed
-WBCIC_TRACE ?= --signal-trace
+WBCIC_TRACE ?= --trace
 WBCIC_PYTHON ?= python3
 WBCIC_M ?= 16
 WBCIC_K ?= 4
@@ -284,9 +284,7 @@ run-wbcic-engine: build-wbcic-engine
 		--run-testbench \
 		-e wideband_cic_decimator_engine \
 		$(WBCIC_TRACE) \
-		--sv-trace \
-		--sv-trace-dir="$(WBCIC_OUT)/sv" \
-		--text-output="$(WBCIC_OUT)/output_directory_only" \
+		--output="$(WBCIC_OUT)" \
 		--verbose
 
 run-wbcic-engine-fx: build-wbcic-engine
@@ -296,9 +294,7 @@ run-wbcic-engine-fx: build-wbcic-engine
 		--fixedpoint-eval \
 		--fixedpoint-tol=$(WBCIC_FX_TOL) \
 		$(WBCIC_TRACE) \
-		--sv-trace \
-		--sv-trace-dir="$(WBCIC_OUT_FX)/sv" \
-		--text-output="$(WBCIC_OUT_FX)/output_directory_only" \
+		--output="$(WBCIC_OUT_FX)" \
 		--verbose
 
 run-wbcic-interpolator: build-wbcic-engine
@@ -306,7 +302,7 @@ run-wbcic-interpolator: build-wbcic-engine
 		--run-testbench \
 		-e wideband_cic_interpolator_engine \
 		$(WBCIC_TRACE) \
-		--text-output="$(WBCIC_OUT)/output_directory_only" \
+		--output="$(WBCIC_OUT)" \
 		--verbose
 
 run-wbcic-interpolator-fx: build-wbcic-engine
@@ -316,7 +312,7 @@ run-wbcic-interpolator-fx: build-wbcic-engine
 		--fixedpoint-eval \
 		--fixedpoint-tol=$(WBCIC_FX_TOL) \
 		$(WBCIC_TRACE) \
-		--text-output="$(WBCIC_OUT_FX)/output_directory_only" \
+		--output="$(WBCIC_OUT_FX)" \
 		--verbose
 
 plot-wbcic-engine: run-wbcic-engine
