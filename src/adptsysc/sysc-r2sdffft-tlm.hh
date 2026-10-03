@@ -167,6 +167,7 @@ public:
 
   void allocate_state(Context<E>& ctx);
   void state_reset();
+  void close_trace(Context<E>& ctx);
 
   void update_hyperparams(const json& params) override;
   json get_hyperparams() const override;
@@ -175,7 +176,7 @@ public:
   void deserialize(Context<E>&, const json& data);
   void dump_state(Context<E>&, const std::string& = "") const;
 
-  virtual ~R2SdfFFTTLM();
+  virtual ~R2SdfFFTTLM() = default;
 
 protected:
   R2SdfFFTTLM(Context<E>& ctx,
@@ -204,7 +205,6 @@ private:
   std::shared_ptr<R2SdfCtrlTLM<E>> ctrl;
   std::vector<std::unique_ptr<R2SdfStageTLM<E>>> r2sdfstgs;
   std::shared_ptr<OutputFile<E>> tracefile;
-  Context<E>* trace_context = nullptr;
   std::vector<CxT> last_fftin;
   std::vector<CxT> last_fftout;
   bool is_init = false;

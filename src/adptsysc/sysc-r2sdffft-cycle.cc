@@ -6,7 +6,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <iomanip>
+#include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -44,7 +48,7 @@ R2SdfCtrlCycle<E>::R2SdfCtrlCycle(sc_core::sc_module_name name,
   }
 
   SC_CTHREAD(run, clk.pos());
-  async_reset_signal_is(rst_n, false);
+  async_reset_signal_is(reset, true);
 }
 
 template <typename E>
@@ -175,7 +179,7 @@ template <typename E>
 R2SdfStageCycle<E>::R2SdfStageCycle(sc_core::sc_module_name name)
     : sc_core::sc_module(name) {
   SC_CTHREAD(run, clk.pos());
-  async_reset_signal_is(rst_n, false);
+  async_reset_signal_is(reset, true);
 }
 
 template <typename E>
@@ -292,7 +296,7 @@ R2SdfFFTCycle<E>::R2SdfFFTCycle(Context<E>& c,
 
   stage_core = std::make_unique<R2SdfStageCycle<E>>("stage_core");
   stage_core->clk(clk);
-  stage_core->rst_n(rst_n);
+  stage_core->reset(reset);
   stage_core->in_valid(stg_in_valid);
   stage_core->in_ready(stg_in_ready);
   stage_core->a_re(stg_a_re);
@@ -313,7 +317,7 @@ R2SdfFFTCycle<E>::R2SdfFFTCycle(Context<E>& c,
   stage_core->y1_im(stg_y1_im);
 
   SC_CTHREAD(run, clk.pos());
-  async_reset_signal_is(rst_n, false);
+  async_reset_signal_is(reset, true);
 }
 
 template <typename E>
@@ -553,6 +557,25 @@ void R2SdfFFTCycle<E>::run() {
 }
 
 template <typename E>
+void R2SdfFFTCycle<E>::trace_waveform(sc_core::sc_trace_file* waveform) const {
+  sc_core::sc_trace(waveform, stg_in_valid, "stage.in_valid");
+  sc_core::sc_trace(waveform, stg_in_ready, "stage.in_ready");
+  sc_core::sc_trace(waveform, stg_out_valid, "stage.out_valid");
+  sc_core::sc_trace(waveform, stg_out_ready, "stage.out_ready");
+  sc_core::sc_trace(waveform, stg_a_re, "stage.a_re");
+  sc_core::sc_trace(waveform, stg_a_im, "stage.a_im");
+  sc_core::sc_trace(waveform, stg_b_re, "stage.b_re");
+  sc_core::sc_trace(waveform, stg_b_im, "stage.b_im");
+  sc_core::sc_trace(waveform, stg_tw_re, "stage.tw_re");
+  sc_core::sc_trace(waveform, stg_tw_im, "stage.tw_im");
+  sc_core::sc_trace(waveform, stg_use_twiddle, "stage.use_twiddle");
+  sc_core::sc_trace(waveform, stg_y0_re, "stage.y0_re");
+  sc_core::sc_trace(waveform, stg_y0_im, "stage.y0_im");
+  sc_core::sc_trace(waveform, stg_y1_re, "stage.y1_re");
+  sc_core::sc_trace(waveform, stg_y1_im, "stage.y1_im");
+}
+
+template <typename E>
 void R2SdfFFTCycle<E>::update_hyperparams(const json& params) {
   if (params.contains("scale_each_stage")) {
     scale_each_stage = params.at("scale_each_stage").template get<bool>();
@@ -577,9 +600,10 @@ template <typename E>
 class R2SdfFFTCycleTB : public sc_core::sc_module {
 public:
   using T = typename E::Fxpt_T;
+  using CxT = ComplexPlain<T>;
 
   sc_core::sc_in<bool> clk{"clk"};
-  sc_core::sc_out<bool> rst_n{"rst_n"};
+  sc_core::sc_out<bool> reset{"reset"};
   sc_core::sc_out<bool> inverse{"inverse"};
   sc_core::sc_out<bool> in_valid{"in_valid"};
   sc_core::sc_in<bool> in_ready{"in_ready"};
@@ -600,14 +624,81 @@ public:
       : sc_core::sc_module(name), ctx(ctx), fft_size(fft_size) {
     SC_THREAD(run);
     sensitive << clk.pos();
+    if (ctx.arg.trace) {
+      const std::filesystem::path dir = ctx.arg.output.empty()
+        ? std::filesystem::path("r2sdf_fft_traces") : std::filesystem::path(ctx.arg.output);
+      const std::string mode = ctx.arg.compute_ifft ? "ifft_constant" : "fft_impulse";
+      trace_prefix = (dir / ("R2SdfFFTCycle." + mode)).string();
+      human_trace = OutputFile<E>::open(ctx, trace_prefix + ".trace");
+      human_trace->write_line("time,reset,in_valid,in_ready,in_re,in_im,out_valid,out_ready,out_re,out_im,out_last");
+      SC_THREAD(trace_cycles);
+      sensitive << clk.pos();
+    }
+  }
+
+  void export_trace() {
+    if (!ctx.arg.trace) return;
+    if (input_samples.size() != fft_size || output_samples.size() != fft_size) {
+      pass = false;
+      SC_REPORT_ERROR("R2SdfFFTCycleTB", "Incomplete FFT trace frame");
+      return;
+    }
+
+    auto csv = OutputFile<E>::open(ctx, trace_prefix + ".csv");
+    auto in_re = OutputFile<E>::open(ctx, trace_prefix + ".in_re.mem");
+    auto in_im = OutputFile<E>::open(ctx, trace_prefix + ".in_im.mem");
+    auto out_re = OutputFile<E>::open(ctx, trace_prefix + ".out_re.mem");
+    auto out_im = OutputFile<E>::open(ctx, trace_prefix + ".out_im.mem");
+    auto ref_re = OutputFile<E>::open(ctx, trace_prefix + ".ref_re.mem");
+    auto ref_im = OutputFile<E>::open(ctx, trace_prefix + ".ref_im.mem");
+    csv->write_line("index,in_re,in_im,out_re,out_im,ref_re,ref_im");
+
+    for (std::size_t i = 0; i < fft_size; ++i) {
+      const T expected = ctx.arg.compute_ifft ? (i == 0 ? T(1) : T(0)) : T(1);
+      std::ostringstream row;
+      row << std::setprecision(std::numeric_limits<double>::max_digits10)
+          << i << ',' << static_cast<double>(input_samples[i].re)
+          << ',' << static_cast<double>(input_samples[i].im)
+          << ',' << static_cast<double>(output_samples[i].re)
+          << ',' << static_cast<double>(output_samples[i].im)
+          << ',' << static_cast<double>(expected) << ",0";
+      csv->write_line(row.str());
+      write_syscfx_hexword<E>(*in_re, input_samples[i].re);
+      write_syscfx_hexword<E>(*in_im, input_samples[i].im);
+      write_syscfx_hexword<E>(*out_re, output_samples[i].re);
+      write_syscfx_hexword<E>(*out_im, output_samples[i].im);
+      write_syscfx_hexword<E>(*ref_re, expected);
+      write_syscfx_hexword<E>(*ref_im, T(0));
+    }
+    for (auto* file : {csv.get(), in_re.get(), in_im.get(), out_re.get(), out_im.get(), ref_re.get(), ref_im.get()}) {
+      file->close(ctx);
+    }
+    human_trace->close(ctx);
   }
 
 private:
   Context<E>& ctx;
   std::size_t fft_size = 0;
+  std::string trace_prefix;
+  std::unique_ptr<OutputFile<E>> human_trace;
+  std::vector<CxT> input_samples;
+  std::vector<CxT> output_samples;
+
+  void trace_cycles() {
+    while (true) {
+      wait();
+      std::ostringstream row;
+      row << sc_core::sc_time_stamp() << ',' << reset.read() << ','
+          << in_valid.read() << ',' << in_ready.read() << ','
+          << din_re.read() << ',' << din_im.read() << ','
+          << out_valid.read() << ',' << out_ready.read() << ','
+          << dout_re.read() << ',' << dout_im.read() << ',' << out_last.read();
+      human_trace->write_line(row.str());
+    }
+  }
 
   void run() {
-    rst_n.write(false);
+    reset.write(true);
     inverse.write(ctx.arg.compute_ifft);
     in_valid.write(false);
     din_re.write(T(0));
@@ -615,7 +706,7 @@ private:
     in_last.write(false);
     out_ready.write(true);
     wait(3);
-    rst_n.write(true);
+    reset.write(false);
     wait();
 
     // Exact fixed-point smoke vectors:
@@ -631,6 +722,7 @@ private:
       in_last.write(i + 1 == fft_size);
       in_valid.write(true);
       wait();
+      if (ctx.arg.trace) input_samples.push_back(CxT{re, T(0)});
       in_valid.write(false);
       in_last.write(false);
     }
@@ -654,6 +746,7 @@ private:
         pass = false;
         SC_REPORT_ERROR("R2SdfFFTCycleTB", "out_last mismatch");
       }
+      if (ctx.arg.trace) output_samples.push_back(CxT{dout_re.read(), dout_im.read()});
       ++out_idx;
     }
 
@@ -668,7 +761,7 @@ private:
 template <typename E>
 bool R2SdfFFTCycle<E>::run_testbench(Context<E>& ctx) {
   sc_core::sc_clock clk("clk", sc_core::sc_time(10, sc_core::SC_NS));
-  sc_core::sc_signal<bool> rst_n;
+  sc_core::sc_signal<bool> reset;
   sc_core::sc_signal<bool> inverse;
   sc_core::sc_signal<bool> in_valid;
   sc_core::sc_signal<bool> in_ready;
@@ -688,7 +781,7 @@ bool R2SdfFFTCycle<E>::run_testbench(Context<E>& ctx) {
   R2SdfFFTCycleTB<E> tb("r2sdf_fft_cycle_tb", ctx, E::fft_size);
 
   dut->clk(clk);
-  dut->rst_n(rst_n);
+  dut->reset(reset);
   dut->inverse(inverse);
   dut->in_valid(in_valid);
   dut->in_ready(in_ready);
@@ -703,7 +796,7 @@ bool R2SdfFFTCycle<E>::run_testbench(Context<E>& ctx) {
   dut->busy(busy);
 
   tb.clk(clk);
-  tb.rst_n(rst_n);
+  tb.reset(reset);
   tb.inverse(inverse);
   tb.in_valid(in_valid);
   tb.in_ready(in_ready);
@@ -716,7 +809,34 @@ bool R2SdfFFTCycle<E>::run_testbench(Context<E>& ctx) {
   tb.dout_im(dout_im);
   tb.out_last(out_last);
 
+  sc_core::sc_trace_file* waveform = nullptr;
+  if (ctx.arg.waveform) {
+    const std::filesystem::path dir = ctx.arg.output.empty()
+      ? std::filesystem::path("r2sdf_fft_traces") : std::filesystem::path(ctx.arg.output);
+    std::filesystem::create_directories(dir);
+    const std::string mode = ctx.arg.compute_ifft ? "ifft_constant" : "fft_impulse";
+    const std::string prefix = (dir / ("R2SdfFFTCycle." + mode)).string();
+    waveform = sc_core::sc_create_vcd_trace_file(prefix.c_str());
+    sc_core::sc_trace(waveform, clk, "clk");
+    sc_core::sc_trace(waveform, reset, "reset");
+    sc_core::sc_trace(waveform, inverse, "inverse");
+    sc_core::sc_trace(waveform, in_valid, "in_valid");
+    sc_core::sc_trace(waveform, in_ready, "in_ready");
+    sc_core::sc_trace(waveform, din_re, "din_re");
+    sc_core::sc_trace(waveform, din_im, "din_im");
+    sc_core::sc_trace(waveform, in_last, "in_last");
+    sc_core::sc_trace(waveform, out_valid, "out_valid");
+    sc_core::sc_trace(waveform, out_ready, "out_ready");
+    sc_core::sc_trace(waveform, dout_re, "dout_re");
+    sc_core::sc_trace(waveform, dout_im, "dout_im");
+    sc_core::sc_trace(waveform, out_last, "out_last");
+    sc_core::sc_trace(waveform, busy, "busy");
+    dut->trace_waveform(waveform);
+  }
+
   sc_core::sc_start();
+  if (waveform) sc_core::sc_close_vcd_trace_file(waveform);
+  tb.export_trace();
   return tb.pass;
 }
 

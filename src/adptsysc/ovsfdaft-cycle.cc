@@ -73,7 +73,7 @@ OverlapSaveFdafCycle<E>::OverlapSaveFdafCycle(Context<E>& c,
       E::use_dit ? FFTFlowMode::DIT : FFTFlowMode::DIF);
 
   fft_core->clk(clk);
-  fft_core->rst_n(rst_n);
+  fft_core->reset(reset);
   fft_core->inverse(fft_inverse);
   fft_core->in_valid(fft_in_valid);
   fft_core->in_ready(fft_in_ready);
@@ -88,7 +88,7 @@ OverlapSaveFdafCycle<E>::OverlapSaveFdafCycle(Context<E>& c,
   fft_core->busy(fft_busy);
 
   SC_CTHREAD(run, clk.pos());
-  async_reset_signal_is(rst_n, false);
+  async_reset_signal_is(reset, true);
 }
 
 template <typename E>
@@ -502,7 +502,7 @@ public:
   using T = typename E::Fxpt_T;
 
   sc_core::sc_in<bool> clk{"clk"};
-  sc_core::sc_out<bool> rst_n{"rst_n"};
+  sc_core::sc_out<bool> reset{"reset"};
   sc_core::sc_out<bool> train{"train"};
   sc_core::sc_out<bool> in_valid{"in_valid"};
   sc_core::sc_in<bool> in_ready{"in_ready"};
@@ -529,14 +529,14 @@ private:
   std::size_t block_size = 0;
 
   void run() {
-    rst_n.write(false);
+    reset.write(true);
     train.write(false);
     in_valid.write(false);
     x_in.write(T(0));
     d_in.write(T(0));
     out_ready.write(true);
     wait(3);
-    rst_n.write(true);
+    reset.write(false);
     wait();
 
     for (std::size_t i = 0; i < block_size; ++i) {
@@ -580,7 +580,7 @@ private:
 template <typename E>
 bool OverlapSaveFdafCycle<E>::run_testbench(Context<E>& ctx) {
   sc_core::sc_clock clk("clk", sc_core::sc_time(10, sc_core::SC_NS));
-  sc_core::sc_signal<bool> rst_n;
+  sc_core::sc_signal<bool> reset;
   sc_core::sc_signal<bool> train;
   sc_core::sc_signal<bool> in_valid;
   sc_core::sc_signal<bool> in_ready;
@@ -599,7 +599,7 @@ bool OverlapSaveFdafCycle<E>::run_testbench(Context<E>& ctx) {
       "overlap_save_fdaf_cycle_tb", ctx, E::filter_ncoeff);
 
   dut->clk(clk);
-  dut->rst_n(rst_n);
+  dut->reset(reset);
   dut->train(train);
   dut->in_valid(in_valid);
   dut->in_ready(in_ready);
@@ -613,7 +613,7 @@ bool OverlapSaveFdafCycle<E>::run_testbench(Context<E>& ctx) {
   dut->busy(busy);
 
   tb.clk(clk);
-  tb.rst_n(rst_n);
+  tb.reset(reset);
   tb.train(train);
   tb.in_valid(in_valid);
   tb.in_ready(in_ready);

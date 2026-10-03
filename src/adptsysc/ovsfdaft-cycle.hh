@@ -20,7 +20,7 @@ public:
   using CxT = ComplexPlain<T>;
 
   sc_core::sc_in<bool> clk{"clk"};
-  sc_core::sc_in<bool> rst_n{"rst_n"};
+  sc_core::sc_in<bool> reset{"reset"};
 
   sc_core::sc_in<bool> train{"train"};
   sc_core::sc_in<bool> in_valid{"in_valid"};

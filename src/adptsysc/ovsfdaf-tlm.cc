@@ -407,7 +407,9 @@ void OverlapSaveFdafTLM<E>::dump_state(
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+void OverlapSaveFdafTLM<E>::b_transport(
+    tlm::tlm_generic_payload& trans,
+    sc_core::sc_time& delay) {
   using Payload = Txn;
 
   trans.set_dmi_allowed(false);
@@ -481,7 +483,9 @@ void OverlapSaveFdafTLM<E>::b_transport(tlm::tlm_generic_payload& trans, sc_core
 }
 
 template <typename E>
-bool OverlapSaveFdafTLM<E>::get_direct_mem_ptr(tlm::tlm_generic_payload&, tlm::tlm_dmi& dmi_data) {
+bool OverlapSaveFdafTLM<E>::get_direct_mem_ptr(
+    tlm::tlm_generic_payload&,
+    tlm::tlm_dmi& dmi_data) {
   dmi_data.set_start_address(0);
   dmi_data.set_end_address(0);
   dmi_data.set_dmi_ptr(nullptr);

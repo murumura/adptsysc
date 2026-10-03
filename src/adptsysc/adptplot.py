@@ -163,6 +163,57 @@ def zpk_read_meta(path):
   return meta
 
 
+def plot_fft_trace(csv_path, out_path):
+  """Plot complex frame input, SystemC output, independent reference, and their residual."""
+  with csv_path.open(newline="", encoding="utf-8") as source:
+    rows = list(csv.DictReader(source))
+  if not rows:
+    raise ValueError(f"Empty FFT trace: {csv_path}")
+
+  names = ("index", "in_re", "in_im", "out_re", "out_im", "ref_re", "ref_im")
+  if any(name not in rows[0] for name in names):
+    raise ValueError(f"FFT trace columns missing in {csv_path}")
+  index = np.array([int(row["index"]) for row in rows])
+  if not np.array_equal(index, np.arange(len(rows))):
+    raise ValueError(f"FFT sample indices are not consecutive in {csv_path}")
+  values = {name: np.array([float(row[name]) for row in rows]) for name in names[1:]}
+  error_re = values["out_re"] - values["ref_re"]
+  error_im = values["out_im"] - values["ref_im"]
+  max_error = np.max(np.hypot(error_re, error_im))
+
+  apply_style()
+  fig, (input_ax, output_ax, error_ax) = plt.subplots(3, 1, sharex=True, figsize=(10, 8))
+  input_ax.plot(index, values["in_re"], label="Input real", color="tab:blue")
+  input_ax.plot(index, values["in_im"], label="Input imag", color="tab:orange")
+  input_ax.set(ylabel="Input", title=csv_path.stem)
+  input_ax.legend()
+  for component, color in (("re", "tab:blue"), ("im", "tab:orange")):
+    output_ax.plot(index, values[f"out_{component}"], label=f"SystemC {component}", color=color)
+    output_ax.plot(index, values[f"ref_{component}"], "--", label=f"Reference {component}", color=color)
+  output_ax.set(ylabel="FFT output")
+  output_ax.legend(ncol=2)
+  error_ax.plot(index, error_re, label="Real error", color="tab:red")
+  error_ax.plot(index, error_im, label="Imag error", color="tab:purple")
+  error_ax.set(xlabel="Sample index", ylabel="Output - reference",
+               title=f"Maximum complex error: {max_error:.3e}")
+  error_ax.legend()
+  fig.tight_layout()
+  out_path.parent.mkdir(parents=True, exist_ok=True)
+  fig.savefig(out_path, dpi=160)
+  plt.close(fig)
+  return max_error
+
+
+def plot_fft_directory(directory, out_dir):
+  paths = sorted(directory.rglob("R2SdfFFT*.csv"))
+  if not paths:
+    raise FileNotFoundError(f"No FFT CSV traces in {directory}; run with --trace first")
+  for path in paths:
+    image_path = out_dir / path.relative_to(directory).with_suffix(".png")
+    max_error = plot_fft_trace(path, image_path)
+    print(f"Saved {image_path}; max complex error={max_error:.3e}")
+
+
 def plot_wbcic_trace(csv_path, out_path, params, direction, mode):
   """Compare an engine CSV with an independent FIR model, preserving output sample indices."""
   with csv_path.open(newline="", encoding="utf-8") as source:
@@ -306,6 +357,10 @@ def main():
   p_wbcic.add_argument("--fft-size", type=int, default=131072)
   p_wbcic.add_argument("--frequency-max", type=float, default=2.0)
 
+  p_fft = sub.add_parser("fft", help="Plot R2SDF FFT/IFFT CSV traces")
+  p_fft.add_argument("--directory", type=Path, default=Path("r2sdf_fft_traces"))
+  p_fft.add_argument("--out-dir", type=Path)
+
   args = parser.parse_args()
 
   if args.cmd == "psd":
@@ -340,6 +395,8 @@ def main():
     out_dir = args.out_dir or args.directory / "plots"
     plot_wbcic(args.directory, out_dir, params, args.response_only,
                args.fft_size, args.frequency_max)
+  elif args.cmd == "fft":
+    plot_fft_directory(args.directory, args.out_dir or args.directory / "plots")
 
 
 if __name__ == "__main__":

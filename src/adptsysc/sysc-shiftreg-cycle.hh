@@ -14,7 +14,7 @@ public:
   using T = typename E::Fxpt_T;
 
   sc_core::sc_in<bool> clk{"clk"};
-  sc_core::sc_in<bool> rst_n{"rst_n"};
+  sc_core::sc_in<bool> reset{"reset"};
   sc_core::sc_in<bool> en{"en"};
   sc_core::sc_in<bool> clear{"clear"};
 
@@ -30,7 +30,7 @@ public:
     }
 
     SC_CTHREAD(run, clk.pos());
-    async_reset_signal_is(rst_n, false);
+    async_reset_signal_is(reset, true);
   }
 
   std::size_t size() const { return reg_re.size(); }

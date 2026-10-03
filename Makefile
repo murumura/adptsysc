@@ -35,6 +35,7 @@ njob ?= 1
 NUM_CMAKE_JOBS ?= $(njob)
 
 FFT_FX_TOL ?= 1e-2
+FFT_TRACE_OUT ?= $(cur_dir)/build/r2sdf_fft_traces
 WBCIC_FX_TOL ?= 1e-2
 WBCIC_OUT ?= $(cur_dir)/build/wbcic_testvectors
 WBCIC_OUT_FX ?= $(WBCIC_OUT)/fixed
@@ -52,7 +53,6 @@ WBCIC_B ?= 0
 	run-dsp-test \
 	run-mem-sim \
 	run-mem-hex \
-	run-mem-bin \
 	run-mem-raw \
 	run-mem-all \
 	run-r2sdffft-sim \
@@ -63,6 +63,7 @@ WBCIC_B ?= 0
 	run-mem-cycle \
 	run-r2sdffft-cycle \
 	run-r2sdffft-cycle-ifft \
+	plot-r2sdffft-traces \
 	run-fdaf-cycle \
 	run-cycle-all \
 	build-wbcic-engine \
@@ -141,26 +142,14 @@ run-mem-hex: build
 		--run-testbench \
 		-e syscmem \
 		--verbose \
-		--text-output=$(cur_dir)/fixed_dump_hex.mem \
-		--oformat=hex \
+		--fixedpoint-eval \
+		--output=$(cur_dir)/fixed_dump_hex.mem \
 		--mem-write-delay-cycles=1 \
 		--mem-read-delay-cycles=1
 	@echo "---- fixed_dump_hex.mem head ----"
 	@head -25 $(cur_dir)/fixed_dump_hex.mem
 	@echo "---- fixed_dump_hex.mem tail ----"
 	@tail -5 $(cur_dir)/fixed_dump_hex.mem
-
-run-mem-bin: build
-	./build/bin/adptsysc \
-		--run-testbench \
-		-e syscmem \
-		--verbose \
-		--text-output=$(cur_dir)/fixed_dump_bin.mem \
-		--oformat=binary \
-		--mem-write-delay-cycles=1 \
-		--mem-read-delay-cycles=1
-	@echo "---- fixed_dump_bin.mem head ----"
-	@head -10 $(cur_dir)/fixed_dump_bin.mem
 
 run-mem-raw: build
 	./build/bin/adptsysc \
@@ -176,7 +165,6 @@ run-mem-raw: build
 run-mem-all: \
 	run-mem-sim \
 	run-mem-hex \
-	run-mem-bin \
 	run-mem-raw
 
 # ============================================================================================
@@ -189,6 +177,7 @@ run-r2sdffft-sim: build
 		-e r2sdf_fft_tlm \
 		--verbose \
 		--trace \
+		--output=$(FFT_TRACE_OUT)/tlm_fft \
 		--mem-write-delay-cycles=1 \
 		--mem-read-delay-cycles=1
 
@@ -199,6 +188,8 @@ run-r2sdffft-fx: build
 		--verbose \
 		--fixedpoint-eval \
 		--fixedpoint-tol=$(FFT_FX_TOL) \
+		--trace \
+		--output=$(FFT_TRACE_OUT)/tlm_fft_fx \
 		--mem-write-delay-cycles=1 \
 		--mem-read-delay-cycles=1
 
@@ -208,6 +199,8 @@ run-r2sdffft-ifft: build
 		-e r2sdf_fft_tlm \
 		--ifft \
 		--verbose \
+		--trace \
+		--output=$(FFT_TRACE_OUT)/tlm_ifft \
 		--mem-write-delay-cycles=1 \
 		--mem-read-delay-cycles=1
 
@@ -219,6 +212,8 @@ run-r2sdffft-ifft-fx: build
 		--verbose \
 		--fixedpoint-eval \
 		--fixedpoint-tol=$(FFT_FX_TOL) \
+		--trace \
+		--output=$(FFT_TRACE_OUT)/tlm_ifft_fx \
 		--mem-write-delay-cycles=1 \
 		--mem-read-delay-cycles=1
 
@@ -242,14 +237,27 @@ run-r2sdffft-cycle: build
 	./build/bin/adptsysc \
 		--run-testbench \
 		-e r2sdf_fft_cycle \
-		--verbose
+		--verbose \
+		--trace \
+		--waveform \
+		--output=$(FFT_TRACE_OUT)/cycle_fft
 
 run-r2sdffft-cycle-ifft: build
 	./build/bin/adptsysc \
 		--run-testbench \
 		-e r2sdf_fft_cycle \
 		--ifft \
-		--verbose
+		--verbose \
+		--trace \
+		--waveform \
+		--output=$(FFT_TRACE_OUT)/cycle_ifft
+
+plot-r2sdffft-traces: build
+	./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm --trace --output=$(FFT_TRACE_OUT)/tlm_fft
+	./build/bin/adptsysc --run-testbench -e r2sdf_fft_tlm --ifft --trace --output=$(FFT_TRACE_OUT)/tlm_ifft
+	./build/bin/adptsysc --run-testbench -e r2sdf_fft_cycle --trace --waveform --output=$(FFT_TRACE_OUT)/cycle_fft
+	./build/bin/adptsysc --run-testbench -e r2sdf_fft_cycle --ifft --trace --waveform --output=$(FFT_TRACE_OUT)/cycle_ifft
+	python3 ./build/adptplot.py fft --directory $(FFT_TRACE_OUT)
 
 run-fdaf-cycle: build
 	./build/bin/adptsysc \

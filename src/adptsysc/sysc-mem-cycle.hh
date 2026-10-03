@@ -23,7 +23,7 @@ public:
   using AddrT = sc_dt::sc_uint<64>;
 
   sc_core::sc_in<bool> clk{"clk"};
-  sc_core::sc_in<bool> rst_n{"rst_n"};
+  sc_core::sc_in<bool> reset{"reset"};
 
   sc_core::sc_in<bool> req{"req"};
   sc_core::sc_in<bool> we{"we"};
@@ -36,10 +36,8 @@ public:
 
 
   static std::unique_ptr<SyscMemoryCycle<E>>
-  create(Context<E>& ctx,
-         sc_core::sc_module_name name,
-         std::size_t depth,
-         const T* initptr = nullptr);
+  create(Context<E>& ctx, sc_core::sc_module_name name,
+         std::size_t depth, const T* initptr = nullptr);
 
   static bool run_testbench(Context<E>& ctx);
 

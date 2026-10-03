@@ -15,7 +15,7 @@ public:
   using T = typename E::Fxpt_T;
 
   sc_core::sc_in<bool> clk{"clk"};
-  sc_core::sc_in<bool> rst_n{"rst_n"};
+  sc_core::sc_in<bool> reset{"reset"};
 
   sc_core::sc_in<bool> in_valid{"in_valid"};
   sc_core::sc_out<bool> in_ready{"in_ready"};
@@ -35,7 +35,7 @@ public:
   explicit ComplexMultiplierCycle(sc_core::sc_module_name name)
       : sc_core::sc_module(name) {
     SC_CTHREAD(run, clk.pos());
-    async_reset_signal_is(rst_n, false);
+    async_reset_signal_is(reset, true);
   }
 
   static ComplexPlain<T> mul(const ComplexPlain<T>& a,

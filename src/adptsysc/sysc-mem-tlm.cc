@@ -277,8 +277,7 @@ void SyscMemory<E>::deserialize(Context<E> &ctx, const json& data) {
 template <typename E>
 void
 SyscMemory<E>::load_from_file(Context<E>& ctx) {
-  if (ctx.arg.input.empty()) 
-    Fatal(ctx) << "Cannot load memory: input path is empty";
+  if (ctx.arg.input.empty()) Fatal(ctx) << "Cannot load memory: input path is empty";
 
   // Fixed-point evaluation uses one Q-format hexadecimal word per line, matching $readmemh.
   if (ctx.arg.fixedpoint_eval) {
@@ -348,8 +347,7 @@ SyscMemory<E>::save_to_file(Context<E>& ctx) {
     }
     const i64 nbytes = static_cast<i64>(mem_size * sizeof(T));
     auto output = OutputFile<E>::open(ctx, ctx.arg.output, nbytes);
-    if (nbytes > 0) 
-      output->write_bytes(mem_data.get(), static_cast<std::size_t>(nbytes));
+    if (nbytes > 0) output->write_bytes(mem_data.get(), static_cast<std::size_t>(nbytes));
     output->close(ctx);
     if (ctx.arg.verbose) Out(ctx) << "Saved " << mem_size << " raw elements to " << ctx.arg.output;
   }

@@ -23,7 +23,7 @@ public:
   using AddrT = sc_dt::sc_uint<64>;
 
   sc_core::sc_in<bool> clk{"clk"};
-  sc_core::sc_in<bool> rst_n{"rst_n"};
+  sc_core::sc_in<bool> reset{"reset"};
   sc_core::sc_in<bool> sample_fire{"sample_fire"};
 
   sc_core::sc_out<CountT> count{"count"};
@@ -59,7 +59,7 @@ public:
   using T = typename E::Fxpt_T;
 
   sc_core::sc_in<bool> clk{"clk"};
-  sc_core::sc_in<bool> rst_n{"rst_n"};
+  sc_core::sc_in<bool> reset{"reset"};
 
   sc_core::sc_in<bool> in_valid{"in_valid"};
   sc_core::sc_out<bool> in_ready{"in_ready"};
@@ -119,7 +119,7 @@ public:
   using CxT = ComplexPlain<T>;
 
   sc_core::sc_in<bool> clk{"clk"};
-  sc_core::sc_in<bool> rst_n{"rst_n"};
+  sc_core::sc_in<bool> reset{"reset"};
 
   sc_core::sc_in<bool> inverse{"inverse"};
 
@@ -153,6 +153,7 @@ public:
 
   void update_hyperparams(const json& params) override;
   json get_hyperparams() const override;
+  void trace_waveform(sc_core::sc_trace_file* waveform) const;
 
 private:
   enum class State {

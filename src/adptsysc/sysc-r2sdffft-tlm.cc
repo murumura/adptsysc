@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iomanip>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -618,14 +619,11 @@ R2SdfFFTTLM<E>::R2SdfFFTTLM(Context<E>& ctx,
       fft_dir(fd),
       scale_each_stage(E::scale_each_stage),
       use_ctrl(E::use_ctrl) {
-  trace_context = &ctx;
   if (ctx.arg.trace) {
-
-    // --output belongs to normal model output. Keep the diagnostic trace
-    // independent until a dedicated --trace-file option is added.
-    const std::string path = std::string("R2SdfFFTTLM.") + this->name() + ".trace";
-
-    tracefile = std::shared_ptr<OutputFile<E>>(OutputFile<E>::open(ctx, path));
+    const fs::path dir = ctx.arg.output.empty() ? fs::path("r2sdf_fft_traces") : fs::path(ctx.arg.output);
+    const std::string mode = fft_dir == FFTDirection::FFT ? "fft" : "ifft";
+    tracefile = std::shared_ptr<OutputFile<E>>(
+        OutputFile<E>::open(ctx, dir / (std::string("R2SdfFFTTLM.") + mode + ".trace")));
     tracefile->write_line("=== R2SdfFFTTLM trace start ===");
     tracefile->write_kvstr("name", this->name());
     tracefile->write_kvstr("fft_size", std::to_string(fft_size));
@@ -638,12 +636,6 @@ R2SdfFFTTLM<E>::R2SdfFFTTLM(Context<E>& ctx,
   targ_socket.register_b_transport(this, &R2SdfFFTTLM<E>::b_transport);
   targ_socket.register_get_direct_mem_ptr(this, &R2SdfFFTTLM<E>::get_direct_mem_ptr);
   targ_socket.register_transport_dbg(this, &R2SdfFFTTLM<E>::transport_dbg);
-}
-template <typename E>
-R2SdfFFTTLM<E>::~R2SdfFFTTLM() {
-  if (tracefile) {
-    tracefile->close(*trace_context);
-  }
 }
 
 template <typename E>
@@ -707,6 +699,11 @@ void R2SdfFFTTLM<E>::state_reset() {
   
   std::fill(last_fftin.begin(), last_fftin.end(), CxT(0, 0));
   std::fill(last_fftout.begin(), last_fftout.end(), CxT(0, 0));
+}
+
+template <typename E>
+void R2SdfFFTTLM<E>::close_trace(Context<E>& ctx) {
+  if (tracefile) tracefile->close(ctx);
 }
 
 template <typename E>
@@ -1140,6 +1137,43 @@ private:
     return static_cast<T>(1e-4);
   }
 
+  void write_frame_trace(const std::string& case_name, const VecC& input,
+                         const VecC& actual, const VecC& reference) {
+    if (!ctx.arg.trace) return;
+    if (input.size() != fftsize || actual.size() != fftsize || reference.size() != fftsize) {
+      throw std::invalid_argument("FFT trace vectors must have fft_size samples");
+    }
+
+    const fs::path dir = ctx.arg.output.empty() ? fs::path("r2sdf_fft_traces") : fs::path(ctx.arg.output);
+    const std::string prefix = (dir / ("R2SdfFFTTLM." + case_name)).string();
+    auto csv = OutputFile<E>::open(ctx, prefix + ".csv");
+    auto in_re = OutputFile<E>::open(ctx, prefix + ".in_re.mem");
+    auto in_im = OutputFile<E>::open(ctx, prefix + ".in_im.mem");
+    auto out_re = OutputFile<E>::open(ctx, prefix + ".out_re.mem");
+    auto out_im = OutputFile<E>::open(ctx, prefix + ".out_im.mem");
+    auto ref_re = OutputFile<E>::open(ctx, prefix + ".ref_re.mem");
+    auto ref_im = OutputFile<E>::open(ctx, prefix + ".ref_im.mem");
+    csv->write_line("index,in_re,in_im,out_re,out_im,ref_re,ref_im");
+
+    for (std::size_t i = 0; i < fftsize; ++i) {
+      std::ostringstream row;
+      row << std::setprecision(std::numeric_limits<T>::max_digits10)
+          << i << ',' << input[i].real() << ',' << input[i].imag()
+          << ',' << actual[i].real() << ',' << actual[i].imag()
+          << ',' << reference[i].real() << ',' << reference[i].imag();
+      csv->write_line(row.str());
+      write_syscfx_hexword<E>(*in_re, input[i].real());
+      write_syscfx_hexword<E>(*in_im, input[i].imag());
+      write_syscfx_hexword<E>(*out_re, actual[i].real());
+      write_syscfx_hexword<E>(*out_im, actual[i].imag());
+      write_syscfx_hexword<E>(*ref_re, reference[i].real());
+      write_syscfx_hexword<E>(*ref_im, reference[i].imag());
+    }
+    for (auto* file : {csv.get(), in_re.get(), in_im.get(), out_re.get(), out_im.get(), ref_re.get(), ref_im.get()}) {
+      file->close(ctx);
+    }
+  }
+
 
   bool compare_cvec(const VecC& got, const VecC& exp,
                     const std::string& tag, T tol) {
@@ -1284,6 +1318,8 @@ private:
       golden_out = cmplxvec_from_archsyscfx<E>(golden_out);
     }
 
+    write_frame_trace("fft_complex", in, job.out_cplx, golden_out);
+
     const T tol = get_cmprtol();
 
     if (!compare_cvec(job.out_cplx, golden_out,
@@ -1329,6 +1365,8 @@ private:
     if (ctx.arg.fixedpoint_eval) {
       golden_out = cmplxvec_from_archsyscfx<E>(golden_out);
     }
+
+    write_frame_trace("ifft_complex", in_freq, job.out_cplx, golden_out);
 
     const T tol = get_cmprtol();
 
@@ -1377,6 +1415,9 @@ private:
     if (ctx.arg.fixedpoint_eval) {
       golden_out = cmplxvec_from_archsyscfx<E>(golden_out);
     }
+
+    const VecC complex_input(in.begin(), in.end());
+    write_frame_trace("fft_real", complex_input, job.out_cplx, golden_out);
 
     const T tol = get_cmprtol();
 
@@ -1443,9 +1484,7 @@ bool R2SdfFFTTLM<E>::run_testbench(Context<E>& ctx) {
 
   dut->dump_state(ctx, "end-of-testbench");
 
-  if (dut->tracefile) {
-    dut->tracefile->close(ctx);
-  }
+  dut->close_trace(ctx);
 
   return tb.pass;
 }
