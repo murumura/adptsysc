@@ -23,7 +23,7 @@ namespace adptsysc {
 
 template <typename E> struct Context;
 
-enum class WbcicRounding { 
+enum class WbCicRounding { 
   truncate_floor, 
   nearest_even, 
   nearest_away 
@@ -58,7 +58,7 @@ double get_epsilon(int b);
 double get_scale(int b, std::size_t m, std::size_t k);
 sc_dt::sc_fxval quantize_format(sc_dt::sc_fxval value, 
                                 unsigned width, int integer_bits,
-                                WbcicRounding rounding);
+                                WbCicRounding rounding);
 std::vector<double> convolve(const std::vector<double>& a, const std::vector<double>& b);
 std::vector<double> compute_fig3b_fir_taps(std::size_t m, std::size_t k, int b);
 
@@ -90,8 +90,14 @@ struct WbCicCoeffs {
 // coefficients against M/K/b; FIR references may replace their coefficients before stepping.
 template <typename E, typename T>
 json tap_hyperparams(std::string_view type, bool interpolate, const std::vector<T>& taps) {
-  return {{"otype", std::string(type)}, {"direction", interpolate ? "1:M" : "M:1"},
-          {"m", E::m}, {"k", E::k}, {"b", E::b}, {"taps", taps}};
+  return {
+            {"otype", std::string(type)}, 
+            {"direction", interpolate ? "1:M" : "M:1"},
+            {"m", E::m}, 
+            {"k", E::k}, 
+            {"b", E::b}, 
+            {"taps", taps}
+          };
 }
 
 template <typename E>
@@ -303,6 +309,13 @@ private:
   std::size_t position{0};
 };
 
+template <typename T>
+struct CicGain {
+  T factor{1};
+  void reset() {}
+  T step(T sample) const { return factor * sample; }
+};
+
 // Paper notation: E::m = M, E::k = K; Fig. 3(b) uses k_fig = K/2.
 // S = B/M^K, B = -2^-b/4, A = -(4/2^-b + 2).
 // Fig. 3(b) as drawn: upper (+), lower (-); equivalent high-rate prototype
@@ -451,7 +464,7 @@ private:
 // Width and pruning configure the actual state-assignment precision.
 
 template <typename E>
-struct WbcicQuantConfig {
+struct WbCicQuantConfig {
   static constexpr std::size_t K = E::k;
   bool enabled{false};
   bool quantize_input{true};
@@ -459,7 +472,7 @@ struct WbcicQuantConfig {
   unsigned output_word_bits{static_cast<unsigned>(E::input_word_bits)};
   unsigned output_integer_bits{static_cast<unsigned>(E::input_integer_bits)};
   unsigned register_bits{0};  // 0 -> E::planning_register_bits, finite-horizon only.
-  WbcicRounding rounding{WbcicRounding::truncate_floor};
+  WbCicRounding rounding{WbCicRounding::truncate_floor};
   std::array<unsigned, K> shared_integrator_bits{};
   std::array<unsigned, K> upper_integrator_bits{};
   std::array<unsigned, K> upper_comb_bits{};
@@ -531,13 +544,13 @@ struct WbcicQuantConfig {
 // representation and are not suitable for an exact wide-state fixed reference.
 template <typename E>
 class WbCicDeciFixedEngine : public ObjectWithMutableHyperparams,
-                             private wbcic_detail::WbCicFixedArith<E, WbcicQuantConfig<E>> {
+                             private wbcic_detail::WbCicFixedArith<E, WbCicQuantConfig<E>> {
 public:
-  using FixedOps = wbcic_detail::WbCicFixedArith<E, WbcicQuantConfig<E>>;
+  using FixedOps = wbcic_detail::WbCicFixedArith<E, WbCicQuantConfig<E>>;
   using Eval_T = typename E::Eval_T;
   using CountT = std::size_t;
   using Value = sc_dt::sc_fxval;
-  using QuantConfig = WbcicQuantConfig<E>;
+  using QuantConfig = WbCicQuantConfig<E>;
   using StepResult = typename WbCicDeciMathEngine<E>::StepResult;
   static constexpr CountT M = E::m;
   static constexpr CountT K = E::k;
@@ -683,7 +696,7 @@ public:
   using AccumT = typename WbCicDeciMathEngine<E>::AccumT;
   using CountT = std::size_t;
   using StepResult = typename WbCicDeciMathEngine<E>::StepResult;
-  using QuantConfig = WbcicQuantConfig<E>;
+  using QuantConfig = WbCicQuantConfig<E>;
 
   WbCicDeciEngine() = default;  // Keep existing TLM/cycle member construction compatible.
 
@@ -769,7 +782,7 @@ private:
 // Independent transfer-function-derived FIR; does not call the Fig. 3(b) engine.
 // h_fig[n] = -h_p[n - K/2], h_p = 2*z^-tau*h_c - h_c*h_c.
 template <typename E>
-class WbcicDeciFirRef : public ObjectWithMutableHyperparams {
+class WbCicDeciFirRef : public ObjectWithMutableHyperparams {
 public:
   using Eval_T = typename E::Eval_T;
   using AccumT = typename WbCicDeciMathEngine<E>::AccumT;
@@ -780,12 +793,12 @@ public:
   static constexpr CountT sharp_k = K / 2;
   static constexpr CountT tau = K * (M - 1) / 2 + M;
 
-  WbcicDeciFirRef() : taps_state(compute_taps()) { 
+  WbCicDeciFirRef() : taps_state(compute_taps()) { 
     reset(); 
   }
 
   json get_hyperparams() const override {
-    return wbcic_detail::tap_hyperparams<E>("WbcicDeciFirRef", false, taps_state);
+    return wbcic_detail::tap_hyperparams<E>("WbCicDeciFirRef", false, taps_state);
   }
 
   void update_hyperparams(const json& params) override {
@@ -802,7 +815,7 @@ public:
   StepResult step(Eval_T sample, bool sample_fire = true) {
     if (!sample_fire) return {};
     if (!std::isfinite(static_cast<double>(sample))) {
-      throw std::invalid_argument("WbcicDeciFirRef: non-finite sample");
+      throw std::invalid_argument("WbCicDeciFirRef: non-finite sample");
     }
     const CountT index = input_count_state++;
     history.push_front(static_cast<AccumT>(sample));
@@ -1012,7 +1025,7 @@ struct WbCicInterpQuantConfig {
   unsigned output_word_bits{static_cast<unsigned>(E::input_word_bits)};
   unsigned output_integer_bits{static_cast<unsigned>(E::input_integer_bits)};
   unsigned register_bits{0};
-  WbcicRounding rounding{WbcicRounding::truncate_floor};
+  WbCicRounding rounding{WbCicRounding::truncate_floor};
 
   std::array<unsigned, K> shared_comb_bits{};
   std::array<unsigned, K> upper_comb_bits{};

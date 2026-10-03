@@ -13,7 +13,7 @@ FloatArray = NDArray[np.float64]
 
 
 @dataclass(frozen=True)
-class WbcicParams:
+class WbCicParams:
     """Paper/user notation: M is the rate factor, K is even, epsilon=2**(-b)."""
 
     m: int = 16
@@ -48,7 +48,7 @@ def _convolve_power(base: FloatArray, exponent: int) -> FloatArray:
     return result
 
 
-def compensated_cic_taps(params: WbcicParams) -> FloatArray:
+def compensated_cic_taps(params: WbCicParams) -> FloatArray:
     """Return h_c[n], the normalized CIC followed by the three-tap compensation polynomial."""
 
     cic = _convolve_power(np.ones(params.m, dtype=np.float64), params.k)
@@ -59,7 +59,7 @@ def compensated_cic_taps(params: WbcicParams) -> FloatArray:
     return np.convolve(cic, compensation)
 
 
-def sharpened_prototype_taps(params: WbcicParams) -> FloatArray:
+def sharpened_prototype_taps(params: WbCicParams) -> FloatArray:
     """Return h_p[n] for H_p(z)=2*z^-tau*H_c(z)-H_c(z)^2."""
 
     h_c = compensated_cic_taps(params)
@@ -68,19 +68,19 @@ def sharpened_prototype_taps(params: WbcicParams) -> FloatArray:
     return h_p
 
 
-def decimator_taps(params: WbcicParams) -> FloatArray:
+def decimator_taps(params: WbCicParams) -> FloatArray:
     """Causal high-rate FIR used by Fig. 3(b): H_D(z)=-z^(-K/2)H_p(z)."""
 
     return np.pad(-sharpened_prototype_taps(params), (params.sharpening_k, 0))
 
 
-def interpolator_taps(params: WbcicParams) -> FloatArray:
+def interpolator_taps(params: WbCicParams) -> FloatArray:
     """Derived unity-per-phase interpolator: H_I(z)=-M*H_D(z)=M*z^(-K/2)H_p(z)."""
 
     return -float(params.m) * decimator_taps(params)
 
 
-def decimate_m_to_1(input_samples: ArrayLike, params: WbcicParams) -> FloatArray:
+def decimate_m_to_1(input_samples: ArrayLike, params: WbCicParams) -> FloatArray:
     """Causal FIR filtering followed by phase-zero downsampling at n=0,M,2M,..."""
 
     samples = np.asarray(input_samples, dtype=np.float64)
@@ -88,7 +88,7 @@ def decimate_m_to_1(input_samples: ArrayLike, params: WbcicParams) -> FloatArray
     return filtered[::params.m]
 
 
-def interpolate_1_to_m(input_samples: ArrayLike, params: WbcicParams) -> FloatArray:
+def interpolate_1_to_m(input_samples: ArrayLike, params: WbCicParams) -> FloatArray:
     """Zero-stuff by M, filter by H_I, and return exactly M outputs per input sample."""
 
     samples = np.asarray(input_samples, dtype=np.float64)

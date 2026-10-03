@@ -205,9 +205,9 @@ constexpr unsigned ceil_log2(std::size_t value) {
 }
 
 // WBCIC input Q format is the only datapath format fixed at compile time.
-// Runtime internal stage widths and pruning are in WbcicQuantConfig<E> (engine.hh).
+// Runtime internal stage widths and pruning are in WbCicQuantConfig<E> (engine.hh).
 template <int InputW = 16, int InputI = 12, std::size_t M = 16, std::size_t K = 4, int B = 0>
-struct WbcicParams {
+struct WbCicParams {
   static_assert(InputW > 1 && InputI > 0 && InputI <= InputW);
   static_assert(M > 1 && K > 0 && K % 2 == 0, "Fig. 3(b) assumes K = 2*k");
   static_assert(B >= -2 && B <= 16);
@@ -234,33 +234,55 @@ struct WbcicParams {
   static constexpr double fs_in_default = 91.392e6;
 };
 
-template <typename E> class WidebandCicDecimatorTLM;
-template <typename E> class WidebandCicDecimatorCycle;
+template <typename E> class WbCicDecimatorTLM;
+template <typename E> class WbCicInterpolatorTLM;
+template <typename E> class WbCicDecimatorCycle;
+template <typename E> class WbCicInterpolatorCycle;
 
-struct WidebandCicDecimatorTLMArch : WbcicParams<16, 12, 16, 4, 0> {
+struct WidebandCicDecimatorTLMArch : WbCicParams<16, 12, 16, 4, 0> {
   static constexpr std::string_view name = "wideband_cic_decimator_tlm";
   static constexpr bool debug = true;
-  using Eval_T = float;
+  using Eval_T = double;
   static constexpr bool is_interp = false;
   static constexpr bool is_decim = true;
   using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
-  using Impl_T = WidebandCicDecimatorTLM<WidebandCicDecimatorTLMArch>;
+  using Impl_T = WbCicDecimatorTLM<WidebandCicDecimatorTLMArch>;
 };
 
-struct WidebandCicDecimatorCycleArch : WbcicParams<16, 12, 16, 4, 0> {
+struct WidebandCicDecimatorCycleArch : WbCicParams<16, 12, 16, 4, 0> {
   static constexpr std::string_view name = "wideband_cic_decimator_cycle";
   static constexpr bool debug = true;
-  using Eval_T = float;
+  using Eval_T = double;
   static constexpr bool is_interp = false;
   static constexpr bool is_decim = true;
   using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
-  using Impl_T = WidebandCicDecimatorCycle<WidebandCicDecimatorCycleArch>;
+  using Impl_T = WbCicDecimatorCycle<WidebandCicDecimatorCycleArch>;
+};
+
+struct WidebandCicInterpolatorTLMArch : WbCicParams<16, 12, 16, 4, 0> {
+  static constexpr std::string_view name = "wideband_cic_interpolator_tlm";
+  static constexpr bool debug = true;
+  using Eval_T = double;
+  static constexpr bool is_interp = true;
+  static constexpr bool is_decim = false;
+  using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
+  using Impl_T = WbCicInterpolatorTLM<WidebandCicInterpolatorTLMArch>;
+};
+
+struct WidebandCicInterpolatorCycleArch : WbCicParams<16, 12, 16, 4, 0> {
+  static constexpr std::string_view name = "wideband_cic_interpolator_cycle";
+  static constexpr bool debug = true;
+  using Eval_T = double;
+  static constexpr bool is_interp = true;
+  static constexpr bool is_decim = false;
+  using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
+  using Impl_T = WbCicInterpolatorCycle<WidebandCicInterpolatorCycleArch>;
 };
 
 // Standalone engine test target; does not construct TLM sockets or clocked modules.
 template <typename E> class WbCicDeciEngine;
 template <typename E> class WbCicInterpEngine;
-struct WbCicDeciArch : WbcicParams<16, 12, 16, 4, 0> {
+struct WbCicDeciArch : WbCicParams<16, 12, 16, 4, 0> {
   static constexpr std::string_view name = "wideband_cic_decimator_engine";
   static constexpr bool debug = true;
   using Eval_T = double;
@@ -271,7 +293,7 @@ struct WbCicDeciArch : WbcicParams<16, 12, 16, 4, 0> {
 };
 
 // Derived 1:M model matched to the Fig. 3(b) decimator convention. One low-rate input call returns M high-rate samples.
-struct WbCicInterpArch : WbcicParams<16, 12, 16, 4, 0> {
+struct WbCicInterpArch : WbCicParams<16, 12, 16, 4, 0> {
   static constexpr std::string_view name = "wideband_cic_interpolator_engine";
   static constexpr bool debug = true;
   static constexpr bool is_interp = true;

@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 
-from wbcic_models import (WbcicParams, compensated_cic_taps, decimate_m_to_1, decimator_taps,
+from wbcic_models import (WbCicParams, compensated_cic_taps, decimate_m_to_1, decimator_taps,
                           frequency_response, interpolate_1_to_m, interpolator_taps)
 
 def apply_style():
@@ -261,6 +261,50 @@ def plot_wbcic_trace(csv_path, out_path, params, direction, mode):
   return max_error
 
 
+def plot_wbcic_timing_trace(csv_path, out_path, params):
+  """Plot accepted TLM/cycle outputs against the math engine at the output rate."""
+  with csv_path.open(newline="", encoding="utf-8") as source:
+    rows = list(csv.DictReader(source))
+  if not rows:
+    raise ValueError(f"Empty WBCIC trace: {csv_path}")
+  required = ("output_index", "actual", "math_reference", "error")
+  if any(column not in rows[0] for column in required):
+    raise ValueError(f"WBCIC timing trace columns missing in {csv_path}")
+
+  indices = np.asarray([int(row["output_index"]) for row in rows])
+  actual = np.asarray([float(row["actual"]) for row in rows])
+  reference = np.asarray([float(row["math_reference"]) for row in rows])
+  reported_error = np.asarray([float(row["error"]) for row in rows])
+  error = actual - reference
+  if not np.array_equal(indices, np.arange(len(rows))):
+    raise ValueError(f"WBCIC output indices are not consecutive in {csv_path}")
+  if not all(np.all(np.isfinite(values)) for values in (actual, reference, reported_error)):
+    raise ValueError(f"Non-finite WBCIC timing trace value in {csv_path}")
+  if not np.allclose(reported_error, error, rtol=1e-10, atol=1e-10):
+    raise ValueError(f"WBCIC CSV residual disagrees with output and reference: {csv_path}")
+  max_error = float(np.max(np.abs(error)))
+  tolerance = 1e-7 * np.maximum(1.0, np.maximum(np.abs(actual), np.abs(reference)))
+  if np.any(np.abs(error) > tolerance):
+    raise ValueError(f"WBCIC timing/math mismatch in {csv_path}: max error={max_error:.3e}")
+
+  apply_style()
+  fig, (signal, residual) = plt.subplots(2, 1, figsize=(10, 6),
+                                        gridspec_kw={"height_ratios": [2.2, 1]})
+  signal.plot(indices, actual, label=csv_path.stem, color="black")
+  signal.plot(indices, reference, "--", label="SystemC math", color="tab:blue")
+  signal.set(title=f"{csv_path.stem}  (M={params.m}, K={params.k}, b={params.b})",
+             ylabel="Output amplitude")
+  signal.legend()
+  residual.plot(indices, error, color="tab:red")
+  residual.set(title=f"Timing model - math engine, max |error|={max_error:.3e}",
+               xlabel="Output sample index", ylabel="Error")
+  fig.tight_layout()
+  out_path.parent.mkdir(parents=True, exist_ok=True)
+  fig.savefig(out_path, dpi=160)
+  plt.close(fig)
+  return max_error
+
+
 def plot_wbcic_response(direction, out_path, params, nfft=131072, frequency_max=2.0):
   """Plot the high-rate pre-conversion FIR against frequency divided by the low sample rate."""
   if nfft < len(decimator_taps(params)):
@@ -306,15 +350,25 @@ def plot_wbcic_response(direction, out_path, params, nfft=131072, frequency_max=
 
 def plot_wbcic(directory, out_dir, params, response_only, nfft, frequency_max):
   if not response_only:
+    plotted = 0
     for direction in ("decimate", "interpolate"):
       for mode in ("impulse", "constant", "multitone", "random"):
         name = f"wbcic_{direction}_{mode}"
         engine = "WbCicDeciMathEngine" if direction == "decimate" else "WbCicInterpMathEngine"
         csv_path = directory / name / f"{engine}.csv"
-        if not csv_path.is_file():
-          raise FileNotFoundError(f"Missing {csv_path}; run make run-wbcic-engine or use --response-only")
-        max_error = plot_wbcic_trace(csv_path, out_dir / f"{name}.png", params, direction, mode)
-        print(f"PASS {direction}/{mode}: max |SystemC - Python FIR|={max_error:.3e}")
+        if csv_path.is_file():
+          max_error = plot_wbcic_trace(csv_path, out_dir / f"{name}.png", params, direction, mode)
+          print(f"PASS {direction}/{mode}: max |SystemC - Python FIR|={max_error:.3e}")
+          plotted += 1
+    timing_names = {"WbCicDecimatorTLM.csv", "WbCicInterpolatorTLM.csv",
+                    "WbCicDecimatorCycle.csv", "WbCicInterpolatorCycle.csv"}
+    for csv_path in sorted(path for path in directory.rglob("*.csv") if path.name in timing_names):
+      out_path = out_dir / csv_path.relative_to(directory).with_suffix(".png")
+      max_error = plot_wbcic_timing_trace(csv_path, out_path, params)
+      print(f"PASS {csv_path.relative_to(directory)}: max |timing - math|={max_error:.3e}; saved {out_path}")
+      plotted += 1
+    if not plotted:
+      raise FileNotFoundError(f"No WBCIC CSV traces in {directory}; run a WBCIC testbench or use --response-only")
   for direction in ("decimate", "interpolate"):
     path = out_dir / f"wbcic_{direction}_frequency.png"
     plot_wbcic_response(direction, path, params, nfft, frequency_max)
@@ -391,7 +445,7 @@ def main():
         out=args.out
     )
   elif args.cmd == "wbcic":
-    params = WbcicParams(args.m, args.k, args.b)
+    params = WbCicParams(args.m, args.k, args.b)
     out_dir = args.out_dir or args.directory / "plots"
     plot_wbcic(args.directory, out_dir, params, args.response_only,
                args.fft_size, args.frequency_max)

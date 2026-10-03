@@ -4,7 +4,7 @@
 
 | Extension | Owner / layout | Purpose |
 | --- | --- | --- |
-| `.json` | `WbcicDeciFirRef.taps.json` or `WbCicInterpFirRef.taps.json` | Tap input and ideal tap output; `update_hyperparams` validates M/K/b and direction. |
+| `.json` | `WbCicDeciFirRef.taps.json` or `WbCicInterpFirRef.taps.json` | Tap input and ideal tap output; `update_hyperparams` validates M/K/b and direction. |
 | `.mem` | `<Class>.<signal>.mem`; tap ROM uses `<Class>.taps.mem` | One hexadecimal word per valid sample, no comments or indexes; `$readmemh` and exact word comparison. |
 | `.trace` | `<Class>.trace` | Human-readable calls, phases, valid flags, intermediate values; never parsed as a golden reference. |
 | `.csv` | `<Class>.csv` | Floating numerical values and output indexes for Python analysis and plots. |

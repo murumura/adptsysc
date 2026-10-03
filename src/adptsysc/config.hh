@@ -12,3 +12,7 @@
 #define HAVE_LMSArch 0
 #define HAVE_WbCicDeciArch 1
 #define HAVE_WbCicInterpArch 1
+#define HAVE_WidebandCicDecimatorTLMArch 1
+#define HAVE_WidebandCicInterpolatorTLMArch 1
+#define HAVE_WidebandCicDecimatorCycleArch 1
+#define HAVE_WidebandCicInterpolatorCycleArch 1

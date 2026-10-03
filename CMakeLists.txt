@@ -192,6 +192,10 @@ set(ADPT_TARGETS
   OverlapSaveFdafCycleArch
   WbCicDeciArch
   WbCicInterpArch
+  WidebandCicDecimatorTLMArch
+  WidebandCicInterpolatorTLMArch
+  WidebandCicDecimatorCycleArch
+  WidebandCicInterpolatorCycleArch
 )
 
 list(GET ADPT_TARGETS 0 ADPT_FIRST_TARGET)
@@ -238,6 +242,9 @@ set(ADPT_SOURCES
   src/adptsysc/sysc-r2sdffft-cycle.hh
   src/adptsysc/ovsfdaft-cycle.hh
   src/adptsysc/sysc-wbcic-engine.hh
+  src/adptsysc/sysc-wbcic-tlm.hh
+  src/adptsysc/sysc-wbcic-cycle.hh
+  src/adptsysc/sysc-wbcic-test-utils.hh
 
 )
 
@@ -386,6 +393,27 @@ if(NOT ADPT_TESTONLY)
       WbCicDeciArch
       #WbCicInterpArch
     FEATURE_DEFINE ADPT_ENABLE_WBCIC_ENGINE
+  )
+
+  adpt_register_template_source(
+    src/adptsysc/sysc-wbcic-tlm.cc
+    TARGETS WidebandCicDecimatorTLMArch
+    FEATURE_DEFINE ADPT_ENABLE_WBCIC_TLM
+  )
+  adpt_register_template_source(
+    src/adptsysc/sysc-wbcic-tlm.cc
+    TARGETS WidebandCicInterpolatorTLMArch
+    FEATURE_DEFINE ADPT_ENABLE_WBCIC_INTERP_TLM
+  )
+  adpt_register_template_source(
+    src/adptsysc/sysc-wbcic-cycle.cc
+    TARGETS WidebandCicDecimatorCycleArch
+    FEATURE_DEFINE ADPT_ENABLE_WBCIC_CYCLE
+  )
+  adpt_register_template_source(
+    src/adptsysc/sysc-wbcic-cycle.cc
+    TARGETS WidebandCicInterpolatorCycleArch
+    FEATURE_DEFINE ADPT_ENABLE_WBCIC_INTERP_CYCLE
   )
 endif()
 

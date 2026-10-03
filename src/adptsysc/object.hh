@@ -10,6 +10,7 @@
 
 namespace adptsysc {
 using json = nlohmann::json;
+namespace fs = std::filesystem;
 
 class Object {
 public:
@@ -26,9 +27,10 @@ public:
   virtual void update_hyperparams(const json& params) = 0;
 
   // A model owns parsing and validation through update_hyperparams; callers share this JSON entry point.
-  void load_hyperparams(const std::filesystem::path& path) {
+  void load_hyperparams(const fs::path& path) {
     std::ifstream in(path);
-    if (!in) throw std::runtime_error("cannot open hyperparameters: " + path.string());
+    if (!in) 
+      throw std::runtime_error("cannot open hyperparameters: " + path.string());
     update_hyperparams(json::parse(in));
   }
 };

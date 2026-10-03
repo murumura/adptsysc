@@ -43,6 +43,10 @@ Targets:
   overlap_save_fdaf_cycle
   wideband_cic_decimator_engine
   wideband_cic_interpolator_engine
+  wideband_cic_decimator_tlm
+  wideband_cic_interpolator_tlm
+  wideband_cic_decimator_cycle
+  wideband_cic_interpolator_cycle
 )";
 
 template <typename E>
@@ -261,6 +265,14 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
         ctx.arg.emulation = WbCicDeciArch::name;
       } else if (arg == WbCicInterpArch::name) {
         ctx.arg.emulation = WbCicInterpArch::name;
+      } else if (arg == WidebandCicDecimatorTLMArch::name) {
+        ctx.arg.emulation = WidebandCicDecimatorTLMArch::name;
+      } else if (arg == WidebandCicInterpolatorTLMArch::name) {
+        ctx.arg.emulation = WidebandCicInterpolatorTLMArch::name;
+      } else if (arg == WidebandCicDecimatorCycleArch::name) {
+        ctx.arg.emulation = WidebandCicDecimatorCycleArch::name;
+      } else if (arg == WidebandCicInterpolatorCycleArch::name) {
+        ctx.arg.emulation = WidebandCicInterpolatorCycleArch::name;
       } else {
         Fatal(ctx) << "unknown -e argument: " << arg << "\n";
       }

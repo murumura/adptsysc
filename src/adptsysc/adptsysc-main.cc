@@ -7,6 +7,8 @@
 #include <adptsysc/sysc-r2sdffft-cycle.hh>
 #include <adptsysc/ovsfdaft-cycle.hh>
 #include <adptsysc/sysc-wbcic-engine.hh>
+#include <adptsysc/sysc-wbcic-tlm.hh>
+#include <adptsysc/sysc-wbcic-cycle.hh>
 namespace adptsysc {
 
 template <typename E>
@@ -61,6 +63,22 @@ int redo_main(std::string_view target, int argc, char** argv) {
   if constexpr (HAVE_WbCicInterpArch)
     if (target == WbCicInterpArch::name)
       return adptsysc_main<WbCicInterpArch>(argc, argv);
+
+  if constexpr (HAVE_WidebandCicDecimatorTLMArch)
+    if (target == WidebandCicDecimatorTLMArch::name)
+      return adptsysc_main<WidebandCicDecimatorTLMArch>(argc, argv);
+      
+  if constexpr (HAVE_WidebandCicInterpolatorTLMArch)
+    if (target == WidebandCicInterpolatorTLMArch::name)
+      return adptsysc_main<WidebandCicInterpolatorTLMArch>(argc, argv);
+
+  if constexpr (HAVE_WidebandCicDecimatorCycleArch)
+    if (target == WidebandCicDecimatorCycleArch::name)
+      return adptsysc_main<WidebandCicDecimatorCycleArch>(argc, argv);
+
+  if constexpr (HAVE_WidebandCicInterpolatorCycleArch)
+    if (target == WidebandCicInterpolatorCycleArch::name)
+      return adptsysc_main<WidebandCicInterpolatorCycleArch>(argc, argv);
       
   std::abort();
 }

@@ -36,8 +36,10 @@ public:
 
 
   static std::unique_ptr<SyscMemoryCycle<E>>
-  create(Context<E>& ctx, sc_core::sc_module_name name,
-         std::size_t depth, const T* initptr = nullptr);
+  create(Context<E>& ctx,
+         sc_core::sc_module_name name,
+         std::size_t depth,
+         const T* initptr = nullptr);
 
   static bool run_testbench(Context<E>& ctx);
 

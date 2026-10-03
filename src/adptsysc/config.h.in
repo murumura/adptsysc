@@ -12,3 +12,7 @@
 #cmakedefine01 HAVE_LMSArch
 #cmakedefine01 HAVE_WbCicDeciArch
 #cmakedefine01 HAVE_WbCicInterpArch
+#cmakedefine01 HAVE_WidebandCicDecimatorTLMArch
+#cmakedefine01 HAVE_WidebandCicInterpolatorTLMArch
+#cmakedefine01 HAVE_WidebandCicDecimatorCycleArch
+#cmakedefine01 HAVE_WidebandCicInterpolatorCycleArch

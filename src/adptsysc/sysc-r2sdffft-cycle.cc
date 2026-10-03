@@ -16,7 +16,7 @@
 #include <vector>
 
 namespace adptsysc {
-
+namespace fs = std::filesystem;
 using E = ADPT_TARGET;
 
 // -----------------------------------------------------------------------------
@@ -625,8 +625,8 @@ public:
     SC_THREAD(run);
     sensitive << clk.pos();
     if (ctx.arg.trace) {
-      const std::filesystem::path dir = ctx.arg.output.empty()
-        ? std::filesystem::path("r2sdf_fft_traces") : std::filesystem::path(ctx.arg.output);
+      const fs::path dir = ctx.arg.output.empty()
+        ? fs::path("r2sdf_fft_traces") : fs::path(ctx.arg.output);
       const std::string mode = ctx.arg.compute_ifft ? "ifft_constant" : "fft_impulse";
       trace_prefix = (dir / ("R2SdfFFTCycle." + mode)).string();
       human_trace = OutputFile<E>::open(ctx, trace_prefix + ".trace");
@@ -811,9 +811,9 @@ bool R2SdfFFTCycle<E>::run_testbench(Context<E>& ctx) {
 
   sc_core::sc_trace_file* waveform = nullptr;
   if (ctx.arg.waveform) {
-    const std::filesystem::path dir = ctx.arg.output.empty()
-      ? std::filesystem::path("r2sdf_fft_traces") : std::filesystem::path(ctx.arg.output);
-    std::filesystem::create_directories(dir);
+    const fs::path dir = ctx.arg.output.empty()
+      ? fs::path("r2sdf_fft_traces") : fs::path(ctx.arg.output);
+    fs::create_directories(dir);
     const std::string mode = ctx.arg.compute_ifft ? "ifft_constant" : "fft_impulse";
     const std::string prefix = (dir / ("R2SdfFFTCycle." + mode)).string();
     waveform = sc_core::sc_create_vcd_trace_file(prefix.c_str());

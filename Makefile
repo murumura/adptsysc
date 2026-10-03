@@ -39,6 +39,8 @@ FFT_TRACE_OUT ?= $(cur_dir)/build/r2sdf_fft_traces
 WBCIC_FX_TOL ?= 1e-2
 WBCIC_OUT ?= $(cur_dir)/build/wbcic_testvectors
 WBCIC_OUT_FX ?= $(WBCIC_OUT)/fixed
+WBCIC_TLM_OUT ?= $(WBCIC_OUT)/tlm
+WBCIC_CYCLE_OUT ?= $(WBCIC_OUT)/cycle
 WBCIC_TRACE ?= --trace
 WBCIC_PYTHON ?= python3
 WBCIC_M ?= 16
@@ -71,6 +73,12 @@ WBCIC_B ?= 0
 	run-wbcic-engine-fx \
 	run-wbcic-interpolator \
 	run-wbcic-interpolator-fx \
+	run-wbcic-decimator-tlm \
+	run-wbcic-interpolator-tlm \
+	run-wbcic-decimator-cycle \
+	run-wbcic-interpolator-cycle \
+	plot-wbcic-tlm \
+	plot-wbcic-cycle \
 	plot-wbcic-engine \
 	plot-wbcic-engine-fx \
 	plot-wbcic-response \
@@ -322,6 +330,30 @@ run-wbcic-interpolator-fx: build-wbcic-engine
 		$(WBCIC_TRACE) \
 		--output="$(WBCIC_OUT_FX)" \
 		--verbose
+
+run-wbcic-decimator-tlm: build-wbcic-engine
+	./build/bin/adptsysc --run-testbench -e wideband_cic_decimator_tlm \
+		$(WBCIC_TRACE) --output="$(WBCIC_TLM_OUT)" --verbose
+
+run-wbcic-interpolator-tlm: build-wbcic-engine
+	./build/bin/adptsysc --run-testbench -e wideband_cic_interpolator_tlm \
+		$(WBCIC_TRACE) --output="$(WBCIC_TLM_OUT)" --verbose
+
+run-wbcic-decimator-cycle: build-wbcic-engine
+	./build/bin/adptsysc --run-testbench -e wideband_cic_decimator_cycle \
+		$(WBCIC_TRACE) --waveform --output="$(WBCIC_CYCLE_OUT)" --verbose
+
+run-wbcic-interpolator-cycle: build-wbcic-engine
+	./build/bin/adptsysc --run-testbench -e wideband_cic_interpolator_cycle \
+		$(WBCIC_TRACE) --waveform --output="$(WBCIC_CYCLE_OUT)" --verbose
+
+plot-wbcic-tlm: run-wbcic-decimator-tlm run-wbcic-interpolator-tlm
+	$(WBCIC_PYTHON) ./build/adptplot.py wbcic --directory="$(WBCIC_TLM_OUT)" \
+		--m=$(WBCIC_M) --k=$(WBCIC_K) --b=$(WBCIC_B)
+
+plot-wbcic-cycle: run-wbcic-decimator-cycle run-wbcic-interpolator-cycle
+	$(WBCIC_PYTHON) ./build/adptplot.py wbcic --directory="$(WBCIC_CYCLE_OUT)" \
+		--m=$(WBCIC_M) --k=$(WBCIC_K) --b=$(WBCIC_B)
 
 plot-wbcic-engine: run-wbcic-engine
 	$(WBCIC_PYTHON) ./build/adptplot.py wbcic --directory="$(WBCIC_OUT)" \

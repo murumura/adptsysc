@@ -39,14 +39,14 @@ double get_scale(int b, std::size_t m, std::size_t k) {
 
 // Explicit SC_WRAP is required for CIC modulo arithmetic.
 sc_dt::sc_fxval quantize_format(sc_dt::sc_fxval value, unsigned width, int integer_bits,
-                                WbcicRounding rounding) {
+                                WbCicRounding rounding) {
   if (width < 2 || width > 256 || integer_bits < 1 || integer_bits > static_cast<int>(width)) {
     throw std::invalid_argument("Invalid WBCIC word length / integer bits");
   }
   sc_dt::sc_q_mode mode = sc_dt::SC_TRN;
-  if (rounding == WbcicRounding::nearest_even) 
+  if (rounding == WbCicRounding::nearest_even) 
     mode = sc_dt::SC_RND_CONV;
-  if (rounding == WbcicRounding::nearest_away) {
+  if (rounding == WbCicRounding::nearest_away) {
     // Quantize abs(value) with positive SC_TRN, then restore the sign.
     // A W+1 temporary preserves |minimum_signed_value| before sign restoration.
     const int fractional_bits = static_cast<int>(width) - integer_bits;
@@ -393,8 +393,8 @@ void export_fir_taps(Context<E>& ctx, const fs::path& directory, bool interpolat
   using Coeff = sc_dt::sc_fixed<32, 2, sc_dt::SC_RND_CONV, sc_dt::SC_SAT>;
   if (!ctx.arg.trace) return;
   const json taps = interpolate ? WbCicInterpFirRef<E>().get_hyperparams()
-                                : WbcicDeciFirRef<E>().get_hyperparams();
-  const std::string stem = interpolate ? "WbCicInterpFirRef.taps" : "WbcicDeciFirRef.taps";
+                                : WbCicDeciFirRef<E>().get_hyperparams();
+  const std::string stem = interpolate ? "WbCicInterpFirRef.taps" : "WbCicDeciFirRef.taps";
   const fs::path tap_dir = directory / (interpolate ? "wbcic_interpolate" : "wbcic_decimate");
   auto mem = OutputFile<E>::open(ctx, tap_dir / (stem + ".mem"));
   auto json_out = OutputFile<E>::open(ctx, tap_dir / (stem + ".json"));
@@ -593,9 +593,9 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
 
   // (c) Mathematical Golden Model: Fully-expanded FIR polyphase equivalent:
   //     H_fig3b(z) = -z^(-K/2) * H_p(z), operating directly via tap convolution[cite: 3, 4].
-  WbcicDeciFirRef<E> fir;          // Cross-check for floating-point math_engine[cite: 3]
-  WbcicDeciFirRef<E> fixed_fir;    // Cross-check for fixed_engine with quantized input[cite: 3]
-  WbcicDeciFirRef<E> memio_fir;    // Reference model for generating Verilog RTL golden vectors[cite: 3]
+  WbCicDeciFirRef<E> fir;          // Cross-check for floating-point math_engine[cite: 3]
+  WbCicDeciFirRef<E> fixed_fir;    // Cross-check for fixed_engine with quantized input[cite: 3]
+  WbCicDeciFirRef<E> memio_fir;    // Reference model for generating Verilog RTL golden vectors[cite: 3]
   if (const auto taps = load_tap_config(ctx.arg.load_tap_json, false)) {
     math_engine->update_hyperparams(*taps);
     fixed_engine->update_hyperparams(*taps);
@@ -605,7 +605,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
   }
 
   // Configure fixed-point hardware quantization & register pruning rules[cite: 3]
-  WbcicQuantConfig<E> config;
+  WbCicQuantConfig<E> config;
   config.enabled = ctx.arg.fixedpoint_eval;
   if (config.enabled) 
     fixed_engine->set_quant_config(config);
@@ -666,7 +666,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
     }
 
     const Eval_T sample = samples[n];
-    typename WbcicDeciFirRef<E>::StepResult mem_expected{};
+    typename WbCicDeciFirRef<E>::StepResult mem_expected{};
 
     // Output hex stimulus vector for RTL testbenches
     if (ctx.arg.trace) {
@@ -713,7 +713,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
 
     // Step 5.2: Evaluate SystemC Fixed-Point Hardware Engine[cite: 3]
     typename Engine::StepResult fx_result{};
-    typename WbcicDeciFirRef<E>::StepResult fx_expected{};
+    typename WbCicDeciFirRef<E>::StepResult fx_expected{};
     if (config.enabled) {
       Eval_T q_sample = sample;
 
@@ -795,7 +795,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
       if (!mem_expected.output_valid || mem_expected.input_index != expected.input_index) {
         throw std::runtime_error(mode + ": MEM/FIR phase mismatch");
       }
-      write_signal_mem(ctx, case_dir, signal_mem, "WbcicDeciFirRef", "output", mem_expected.output);
+      write_signal_mem(ctx, case_dir, signal_mem, "WbCicDeciFirRef", "output", mem_expected.output);
     }
 
     // Verbose console reporting for the first dozen outputs[cite: 3]
