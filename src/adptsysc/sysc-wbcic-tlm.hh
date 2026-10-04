@@ -202,7 +202,7 @@ private:
 };
 
 template <typename E>
-class WbCicDecimatorTLM : public sc_core::sc_module {
+class WbCicDecimatorTLM : public sc_core::sc_module, public ObjectWithMutableHyperparams {
   using Integrator = CicIntegrator<double, E::k>;
   using Comb = CicComb<double, E::k>;
   using Comp = CicCompensator<double>;
@@ -239,6 +239,17 @@ public:
 
   auto& output_socket() { return post_scale.output; }
   static bool run_testbench(Context<E>& ctx);
+
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicDecimatorTLM", false,
+                                            wbcic_detail::parse_tap_hyperparams<E>(json::object(), false));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (accepted) throw std::logic_error("Reset WBCIC TLM before changing hyperparameters");
+    wbcic_detail::validate_topology_taps<E>(params, false);
+    reset();
+  }
 
   void reset() {
     accepted = 0;
@@ -279,7 +290,7 @@ private:
 };
 
 template <typename E>
-class WbCicInterpolatorTLM : public sc_core::sc_module {
+class WbCicInterpolatorTLM : public sc_core::sc_module, public ObjectWithMutableHyperparams {
   using Integrator = CicIntegrator<double, E::k>;
   using Comb = CicComb<double, E::k>;
   using Comp = CicCompensator<double>;
@@ -318,6 +329,17 @@ public:
 
   auto& output_socket() { return output_gain.output; }
   static bool run_testbench(Context<E>& ctx);
+
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicInterpolatorTLM", true,
+                                            wbcic_detail::parse_tap_hyperparams<E>(json::object(), true));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (accepted) throw std::logic_error("Reset WBCIC TLM before changing hyperparameters");
+    wbcic_detail::validate_topology_taps<E>(params, true);
+    reset();
+  }
 
   void reset() {
     accepted = 0;

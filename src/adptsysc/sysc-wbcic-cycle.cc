@@ -44,6 +44,11 @@ public:
     SC_THREAD(run);
   }
 
+  void configure(const json& params) {
+    dut.update_hyperparams(params);
+    reference.update_hyperparams(params);
+  }
+
   void trace(sc_core::sc_trace_file* waveform) {
     sc_core::sc_trace(waveform, clk, "clk");
     sc_core::sc_trace(waveform, reset, "reset");
@@ -74,20 +79,28 @@ private:
     const auto input = wbcic_test_detail::samples(mode, Interpolate ? 32 : 256);
     std::size_t sent = 0;
     bool offered = false;
+    bool held_valid = false;
+    double held_data = 0.0;
+    unsigned held_phase = 0;
     const std::size_t max_cycles = Interpolate ? 4096 : 2048;
 
     for (std::size_t cycle = 0; cycle < max_cycles; ++cycle) {
       wait(clk.negedge_event());
-      if (!offered && sent < input.size() && cycle % 29 != 11) 
+      if (!offered && sent < input.size() && cycle % 29 != 11)
         offered = true;
       in_valid.write(offered);
 
-      if (offered) 
+      if (offered)
         in_data.write(input[sent]);
-      
-        out_ready.write(cycle % 31 != 7 && cycle % 31 != 8);
-      wait(sc_core::SC_ZERO_TIME);
-      const bool accepted = offered && in_ready.read();
+
+      out_ready.write(cycle % 31 != 7 && cycle % 31 != 8);
+      wait(clk.posedge_event());
+      // Observe the exact edge on which the DUT accepts data. Reading after a
+      // single delta at negedge can see stale in_ready when out_ready changes.
+      if (held_valid && (!out_valid.read() || out_data.read() != held_data || phase.read() != held_phase)) {
+        throw std::runtime_error("WBCIC cycle changed a stalled output");
+      }
+      const bool accepted = in_valid.read() && in_ready.read();
       if (accepted) {
         if constexpr (Interpolate) {
           const auto result = reference.step(static_cast<typename E::Eval_T>(input[sent]));
@@ -108,8 +121,7 @@ private:
         ++sent;
         offered = false;
       }
-      wait(clk.posedge_event());
-      // Read the pre-edge values: they are the transfer seen by the DUT at this edge.
+      // DUT signal writes on this edge become visible in the next delta cycle.
       if (out_valid.read() && out_ready.read()) {
         if (pending.empty()) throw std::runtime_error("unexpected WBCIC cycle output");
         if (phase.read() != pending_phases.front()) throw std::runtime_error("WBCIC cycle output phase mismatch");
@@ -119,6 +131,11 @@ private:
         observed.push_back(value);
         pending.pop_front();
         pending_phases.pop_front();
+      }
+      held_valid = out_valid.read() && !out_ready.read();
+      if (held_valid) {
+        held_data = out_data.read();
+        held_phase = phase.read();
       }
       if (sent == input.size() && pending.empty() && observed.size() == expected.size()) break;
     }
@@ -147,9 +164,10 @@ private:
 template <typename E, bool Interpolate>
 bool run_cycle_testbench(Context<E>& ctx) {
   try {
-    wbcic_test_detail::validate_taps(ctx, Interpolate);
     if (ctx.arg.fixedpoint_eval) throw std::invalid_argument("WBCIC cycle arithmetic is floating point");
     WbCicCycleBench<E, Interpolate> bench("wbcic_cycle_bench", ctx);
+    const auto params = wbcic_test_detail::load_tap_hyperparams(ctx, Interpolate);
+    bench.configure(params ? *params : bench.dut.get_hyperparams());
     sc_core::sc_trace_file* waveform = nullptr;
     if (ctx.arg.waveform) {
       const auto directory = ctx.arg.output.empty() ? fs::path("wbcic_testvectors") : fs::path(ctx.arg.output);

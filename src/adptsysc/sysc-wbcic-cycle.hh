@@ -64,7 +64,8 @@ private:
 // Shared ready/valid interface. The arithmetic below is floating point so
 // this is a cycle-accurate control model, not a bit-accurate fixed-point RTL.
 template <typename E>
-class WbCicDecimatorCycle : public sc_core::sc_module {
+class WbCicDecimatorCycle : public sc_core::sc_module
+                          , public ObjectWithMutableHyperparams {
   using Integrator = CicIntegrator<double, E::k>;
   using Comb = CicComb<double, E::k>;
   using Comp = CicCompensator<double>;
@@ -96,6 +97,17 @@ public:
 
   static bool run_testbench(Context<E>& ctx);
 
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicDecimatorCycle", false,
+                                            wbcic_detail::parse_tap_hyperparams<E>(json::object(), false));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (accepted_input_count) throw std::logic_error("Reset WBCIC cycle before changing hyperparameters");
+    wbcic_detail::validate_topology_taps<E>(params, false);
+    reset_state();
+  }
+
 private:
   static double coeff_a() { return wbcic_detail::WbCicCoeffs<E, double>::a(); }
   static double scale() { return wbcic_detail::WbCicCoeffs<E, double>::scale(); }
@@ -112,10 +124,12 @@ private:
   WbCicCycleStage<Comb> post_comb{"post_comb"};
   WbCicCycleStage<Comp> post_comp;
   WbCicCycleStage<Gain> post_scale;
+  std::size_t accepted_input_count{0};
 
   void drive_ready() { in_ready.write(!reset.read() && (!out_valid.read() || out_ready.read())); }
 
   void reset_state() {
+    accepted_input_count = 0;
     shared_integrator.reset(); upper_delay.reset(); upper_integrator.reset(); sampler.reset();
     upper_comb.reset(); upper_comp.reset(); upper_scale.reset(); lower_delay.reset();
     lower_x2.reset(); post_comb.reset(); post_comp.reset(); post_scale.reset();
@@ -133,6 +147,7 @@ private:
       if (!out_valid.read() || out_ready.read()) {
         out_valid.write(false);
         if (in_valid.read()) {
+          ++accepted_input_count;
           const double shared = shared_integrator.step(in_data.read());
           const double high = upper_integrator.step(upper_delay.step(shared));
           const unsigned phase = static_cast<unsigned>(sampler.get_phase());
@@ -153,7 +168,7 @@ private:
 };
 
 template <typename E>
-class WbCicInterpolatorCycle : public sc_core::sc_module {
+class WbCicInterpolatorCycle : public sc_core::sc_module, public ObjectWithMutableHyperparams {
   using Integrator = CicIntegrator<double, E::k>;
   using Comb = CicComb<double, E::k>;
   using Comp = CicCompensator<double>;
@@ -186,6 +201,17 @@ public:
 
   static bool run_testbench(Context<E>& ctx);
 
+  json get_hyperparams() const override {
+    return wbcic_detail::tap_hyperparams<E>("WbCicInterpolatorCycle", true,
+                                            wbcic_detail::parse_tap_hyperparams<E>(json::object(), true));
+  }
+
+  void update_hyperparams(const json& params) override {
+    if (accepted_input_count) throw std::logic_error("Reset WBCIC cycle before changing hyperparameters");
+    wbcic_detail::validate_topology_taps<E>(params, true);
+    reset_state();
+  }
+
 private:
   static double coeff_a() { return wbcic_detail::WbCicCoeffs<E, double>::a(); }
   static double scale() { return wbcic_detail::WbCicCoeffs<E, double>::scale(); }
@@ -206,12 +232,14 @@ private:
   sc_core::sc_signal<bool> input_slot{"input_slot"};
   double upper_token{0.0};
   double lower_token{0.0};
+  std::size_t accepted_input_count{0};
 
   void drive_ready() {
     in_ready.write(!reset.read() && input_slot.read() && (!out_valid.read() || out_ready.read()));
   }
 
   void reset_state() {
+    accepted_input_count = 0;
     shared_comb.reset(); shared_comp.reset(); shared_scale.reset(); upper_comb.reset();
     upper_comp.reset(); upper_scale.reset(); lower_delay.reset(); lower_x2.reset(); scheduler.reset();
     upper_integrator.reset(); upper_delay.reset(); shared_integrator.reset(); output_gain.reset();
@@ -230,6 +258,7 @@ private:
       if (!out_valid.read() || out_ready.read()) {
         out_valid.write(false);
         if (scheduler.can_accept() && in_valid.read()) {
+          ++accepted_input_count;
           const double shared = shared_scale.step(shared_comp.step(shared_comb.step(in_data.read())));
           upper_token = upper_scale.step(upper_comp.step(upper_comb.step(shared)));
           lower_token = lower_x2.step(lower_delay.step(shared));

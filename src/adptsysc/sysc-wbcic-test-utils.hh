@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -43,19 +44,15 @@ inline void close_enough(double actual, double expected, const std::string& loca
 }
 
 template <typename E>
-void validate_taps(Context<E>& ctx, bool interpolator) {
-  if (ctx.arg.load_tap_json.empty()) return;
+std::optional<json> load_tap_hyperparams(Context<E>& ctx, bool interpolator) {
+  if (ctx.arg.load_tap_json.empty()) return std::nullopt;
   std::ifstream input(ctx.arg.load_tap_json);
   if (!input) throw std::runtime_error("cannot open WBCIC tap JSON: " + ctx.arg.load_tap_json);
   const json config = json::parse(input);
   const std::string key = interpolator ? "interpolator" : "decimator";
-  if (config.contains(key)) {
-    wbcic_detail::validate_topology_taps<E>(config.at(key), interpolator);
-  } else if (!config.contains("decimator") && !config.contains("interpolator")) {
-    wbcic_detail::validate_topology_taps<E>(config, interpolator);
-  } else {
-    throw std::invalid_argument("WBCIC tap JSON has no " + key + " entry");
-  }
+  if (config.contains(key)) return config.at(key);
+  if (!config.contains("decimator") && !config.contains("interpolator")) return config;
+  throw std::invalid_argument("WBCIC tap JSON has no " + key + " entry");
 }
 
 template <typename E>

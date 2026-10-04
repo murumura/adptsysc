@@ -10,7 +10,7 @@
 namespace adptsysc {
 namespace fs = std::filesystem;
 namespace {
-  
+
 template <typename E, bool Interpolate>
 class WbCicTlmBench : public sc_core::sc_module {
   using Dut = std::conditional_t<Interpolate, WbCicInterpolatorTLM<E>, WbCicDecimatorTLM<E>>;
@@ -29,6 +29,11 @@ public:
     dut.output_socket().bind(sink);
     sink.register_b_transport(this, &WbCicTlmBench::receive);
     SC_THREAD(run);
+  }
+
+  void configure(const json& params) {
+    dut.update_hyperparams(params);
+    reference.update_hyperparams(params);
   }
 
 private:
@@ -88,9 +93,10 @@ private:
 template <typename E, bool Interpolate>
 bool run_tlm_testbench(Context<E>& ctx) {
   try {
-    wbcic_test_detail::validate_taps(ctx, Interpolate);
     if (ctx.arg.fixedpoint_eval) throw std::invalid_argument("WBCIC TLM is a floating-point timing model");
     WbCicTlmBench<E, Interpolate> bench("wbcic_tlm_bench", ctx);
+    const auto params = wbcic_test_detail::load_tap_hyperparams(ctx, Interpolate);
+    bench.configure(params ? *params : bench.dut.get_hyperparams());
     sc_core::sc_start();
     if (!bench.passed) throw std::runtime_error(bench.error);
     return true;

@@ -91,12 +91,12 @@ struct WbCicCoeffs {
 template <typename E, typename T>
 json tap_hyperparams(std::string_view type, bool interpolate, const std::vector<T>& taps) {
   return {
-            {"otype", std::string(type)}, 
-            {"direction", interpolate ? "1:M" : "M:1"},
-            {"m", E::m}, 
-            {"k", E::k}, 
-            {"b", E::b}, 
-            {"taps", taps}
+          {"otype", std::string(type)}, 
+          {"direction", interpolate ? "1:M" : "M:1"},
+          {"m", E::m}, 
+          {"k", E::k}, 
+          {"b", E::b}, 
+          {"taps", taps}
           };
 }
 

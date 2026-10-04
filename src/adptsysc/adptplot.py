@@ -360,8 +360,10 @@ def plot_wbcic(directory, out_dir, params, response_only, nfft, frequency_max):
           max_error = plot_wbcic_trace(csv_path, out_dir / f"{name}.png", params, direction, mode)
           print(f"PASS {direction}/{mode}: max |SystemC - Python FIR|={max_error:.3e}")
           plotted += 1
-    timing_names = {"WbCicDecimatorTLM.csv", "WbCicInterpolatorTLM.csv",
-                    "WbCicDecimatorCycle.csv", "WbCicInterpolatorCycle.csv"}
+    timing_names = {f"{prefix}{direction}{style}.csv"
+                    for prefix in ("WbCic", "Wbcic")
+                    for direction in ("Decimator", "Interpolator")
+                    for style in ("TLM", "Cycle")}
     for csv_path in sorted(path for path in directory.rglob("*.csv") if path.name in timing_names):
       out_path = out_dir / csv_path.relative_to(directory).with_suffix(".png")
       max_error = plot_wbcic_timing_trace(csv_path, out_path, params)
