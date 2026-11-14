@@ -25,12 +25,12 @@ Options:
   --quick-exit / --no-quick-exit
   --run-testbench
   --trace                     Write .trace, per-signal .mem, and plotting .csv
-  --load-tap-json FILE        Load WBCIC tap hyperparameters from JSON
+  --load-tap-json FILE        Load WBCIC taps or SRRC design parameters
   --fixedpoint-eval           Use fixed-point arithmetic; SyscMemory I/O uses hex .mem
   --fixedpoint-tol VALUE
   --fft / --ifft
   --load-trace DIR             Compare individual .mem signals with DIR
-  --waveform                  Enable cycle-model VCD waveform
+  --waveform                  Enable model VCD waveform
   --mem-read-delay-cycles N
   --mem-write-delay-cycles N
   -e TARGET, --emulation TARGET
@@ -47,6 +47,8 @@ Targets:
   wideband_cic_interpolator_tlm
   wideband_cic_decimator_cycle
   wideband_cic_interpolator_cycle
+  pulse_shaping_srrc_model
+  pulse_shaping_srrc_fixed_model
 )";
 
 template <typename E>
@@ -273,6 +275,10 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
         ctx.arg.emulation = WidebandCicDecimatorCycleArch::name;
       } else if (arg == WidebandCicInterpolatorCycleArch::name) {
         ctx.arg.emulation = WidebandCicInterpolatorCycleArch::name;
+      } else if (arg == PulseShapeSrrcSharedArch::name) {
+        ctx.arg.emulation = PulseShapeSrrcSharedArch::name;
+      } else if (arg == PulseShapeSrrcFixedArch::name) {
+        ctx.arg.emulation = PulseShapeSrrcFixedArch::name;
       } else {
         Fatal(ctx) << "unknown -e argument: " << arg << "\n";
       }

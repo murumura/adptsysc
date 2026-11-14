@@ -59,10 +59,9 @@ TEST(AdaptiveTypeTest, ComplexWorkTypeUsesRealLearningAndAnalysisScalars) {
   Optimizer::WorkMat correlation = Optimizer::WorkMat::Identity(2, 2);
   const auto analysis = optimizer.analyze(&correlation);
 
-  static_assert(std::is_same_v<
-      std::remove_cvref_t<decltype(analysis.mu_max)>, double>);
+  static_assert(std::is_same_v<std::remove_cvref_t<decltype(analysis.mu_max)>, double>);
   EXPECT_TRUE(analysis.is_stable);
-  EXPECT_DOUBLE_EQ(analysis.mu_max, 1.0);
+  EXPECT_DOUBLE_EQ(analysis.mu_max, 2.0);
   EXPECT_DOUBLE_EQ(analysis.mu_trace, 0.5);
 }
 

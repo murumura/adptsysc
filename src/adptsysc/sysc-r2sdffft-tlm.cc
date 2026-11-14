@@ -46,7 +46,7 @@ R2SdfCtrlTLM<E>::R2SdfCtrlTLM(sc_core::sc_module_name name,
                             : sc_core::sc_module(name),
                               flow_mode(fm),
                               fft_size(fftsz) {
-  cnt_width = clog2int(this->fft_size);
+  cnt_width = R2SdfSchedule::nstages(this->fft_size);
   nstages   = cnt_width;
   ntwdls    = (nstages > 0) ? (nstages - 1) : 0;
 
@@ -66,37 +66,30 @@ void R2SdfCtrlTLM<E>::reset() {
 
 template <typename E>
 int R2SdfCtrlTLM<E>::stage_to_tw_slot(unsigned p) const {
-  if (flow_mode == FFTFlowMode::DIF) {
-    if (p >= nstages - 1) return -1;
-    return static_cast<int>(p);
-  } else {
-    if (p == 0) return -1;
-    return static_cast<int>(p - 1);
-  }
+  return R2SdfSchedule::twiddle_slot(fft_size, p, flow_mode);
 }
 
 template <typename E>
-const typename R2SdfCtrlTLM<E>::R2SdfCtrlSigs&
+const typename R2SdfCtrlTLM<E>::R2SdfCtrlSignals&
 R2SdfCtrlTLM<E>::step(bool sample_fire) {
   sigs_cur = compute_outputs(cnt_cur, sample_fire);
   if (sample_fire) {
-    CountT cnt_next = cnt_cur;
-    cnt_next = cnt_next + CountT{1};
-    cnt_cur = cnt_next;
+    cnt_cur = (cnt_cur + 1) % fft_size;
   }
   return sigs_cur;
 }
 
 template <typename E>
-typename R2SdfCtrlTLM<E>::R2SdfCtrlSigs
+typename R2SdfCtrlTLM<E>::R2SdfCtrlSignals
 R2SdfCtrlTLM<E>::decode_from_count(CountT c) const {
   return compute_outputs(c, true);
 }
 
 template <typename E>
-typename R2SdfCtrlTLM<E>::R2SdfCtrlSigs
+typename R2SdfCtrlTLM<E>::R2SdfCtrlSignals
 R2SdfCtrlTLM<E>::compute_outputs(CountT c, bool sample_fire) const {
-  R2SdfCtrlSigs o;
+  R2SdfCtrlSignals o;
+  c %= fft_size;
   o.cnt = c;
   o.s.resize(nstages, false);
   o.twdlrom_en.resize(ntwdls, false);
@@ -108,8 +101,7 @@ R2SdfCtrlTLM<E>::compute_outputs(CountT c, bool sample_fire) const {
   }
 
   for (unsigned p = 0; p < nstages; ++p) {
-    const unsigned bit_idx = (flow_mode == FFTFlowMode::DIF) ? (nstages - 1 - p) : p;
-    o.s[p] = static_cast<bool>((c >> bit_idx) & 0x1);
+    o.s[p] = R2SdfSchedule::select(fft_size, p, flow_mode, c);
   }
 
   for (unsigned p = 0; p < nstages; ++p) {
@@ -118,24 +110,8 @@ R2SdfCtrlTLM<E>::compute_outputs(CountT c, bool sample_fire) const {
 
     o.twdlrom_en[static_cast<std::size_t>(q)] = o.s[p];
 
-    unsigned valid_w = 0;
-    unsigned shift   = 0;
-
-    if (flow_mode == FFTFlowMode::DIF) {
-      valid_w = nstages - 1 - p;
-      shift   = p;
-    } else {
-      valid_w = p;
-      shift   = nstages - 1 - p;
-    }
-
-    std::size_t local_addr = 0;
-    for (unsigned b = 0; b < valid_w; ++b) {
-      local_addr |= (((c >> b) & 0x1) << b);
-    }
-
-    o.tw_addr_local[static_cast<std::size_t>(q)]  = local_addr;
-    o.tw_addr_global[static_cast<std::size_t>(q)] = (local_addr << shift);
+    o.tw_addr_local[static_cast<std::size_t>(q)] = c & (R2SdfSchedule::span(fft_size, p, flow_mode) / 2 - 1);
+    o.tw_addr_global[static_cast<std::size_t>(q)] = R2SdfSchedule::twiddle_index(fft_size, p, flow_mode, c);
   }
 
   o.frame_first = sample_fire && (c == 0);
@@ -206,12 +182,13 @@ template <typename E>
 void R2SdfStageTLM<E>::allocate_state(Context<E>& ctx) {
   // Stage submodules are functional helpers. R2SdfFFTTLM::b_transport()
   // owns the single frame-level timing annotation, so child calls are zero-time.
-  shiftreg = std::make_unique<ComplexShiftRegisterTLM<T>>(
+  if (is_init) return;
+  shiftreg = std::make_unique<ComplexShiftRegisterTLM<Value>>(
       sc_core::sc_gen_unique_name("shiftreg"),
       get_delay_len(),
       sc_core::SC_ZERO_TIME);
 
-  cmul = std::make_unique<ComplexMultiplierTLM<T>>(
+  cmul = std::make_unique<ComplexMultiplierTLM<Value>>(
       sc_core::sc_gen_unique_name("cmul"),
       sc_core::SC_ZERO_TIME);
       
@@ -237,21 +214,12 @@ auto R2SdfStageTLM<E>::to_plain(const CxT& z) -> ComplexPlain<T> {
 
 template <typename E>
 std::size_t R2SdfStageTLM<E>::get_nstages() const {
-  std::size_t n = fft_size;
-  std::size_t s = 0;
-  while (n > 1) {
-    n >>= 1;
-    ++s;
-  }
-  return s;
+  return R2SdfSchedule::nstages(fft_size);
 }
 
 template <typename E>
 std::size_t R2SdfStageTLM<E>::get_span() const {
-  if (flow_mode == FFTFlowMode::DIT) {
-    return std::size_t(1) << (stage_idx + 1);
-  }
-  return std::size_t(1) << (get_nstages() - stage_idx);
+  return R2SdfSchedule::span(fft_size, stage_idx, flow_mode);
 }
 
 template <typename E>
@@ -261,16 +229,12 @@ std::size_t R2SdfStageTLM<E>::get_delay_len() const {
 
 template <typename E>
 std::size_t R2SdfStageTLM<E>::get_twiddle_index_dit(std::size_t local_idx) const {
-  const std::size_t group  = std::size_t(1) << (stage_idx + 1);
-  const std::size_t stride = fft_size / group;
-  return (local_idx * stride) & (fft_size - 1);
+  return R2SdfSchedule::twiddle_index(fft_size, stage_idx, FFTFlowMode::DIT, local_idx);
 }
 
 template <typename E>
 std::size_t R2SdfStageTLM<E>::get_twiddle_index_dif(std::size_t local_idx) const {
-  const std::size_t group  = std::size_t(1) << (get_nstages() - stage_idx);
-  const std::size_t stride = fft_size / group;
-  return (local_idx * stride) & (fft_size - 1);
+  return R2SdfSchedule::twiddle_index(fft_size, stage_idx, FFTFlowMode::DIF, local_idx);
 }
 
 template <typename E>
@@ -288,19 +252,20 @@ R2SdfStageTLM<E>::get_twiddle(std::size_t k, bool inverse) const {
 
 template <typename E>
 int R2SdfStageTLM<E>::get_ctrl_tw_slot() const {
-  const std::size_t nstages = get_nstages();
-
-  if (flow_mode == FFTFlowMode::DIT) {
-    return (stage_idx == 0) ? -1 : static_cast<int>(stage_idx - 1);
-  } else {
-    return (stage_idx + 1 == nstages) ? -1 : static_cast<int>(stage_idx);
-  }
+  return R2SdfSchedule::twiddle_slot(fft_size, stage_idx, flow_mode);
 }
 
 template <typename E>
 ComplexPlain<typename E::Eval_T>
 R2SdfStageTLM<E>::shiftreg_step_tlm(const ComplexPlain<T>& in) {
-  ShiftRegTLMTrans<T> txn{};
+  const auto y = shiftreg_step_fixed({Value(in.re), Value(in.im)});
+  return {static_cast<T>(y.re.to_double()), static_cast<T>(y.im.to_double())};
+}
+
+template <typename E>
+typename R2SdfStageTLM<E>::WorkCx
+R2SdfStageTLM<E>::shiftreg_step_fixed(const WorkCx& in) {
+  ShiftRegTLMTrans<Value> txn{};
   txn.in = in;
 
   tlm::tlm_generic_payload trans;
@@ -325,8 +290,8 @@ R2SdfStageTLM<E>::shiftreg_step_tlm(const ComplexPlain<T>& in) {
 
 template <typename E>
 void R2SdfStageTLM<E>::shiftreg_clear_tlm() {
-  ShiftRegTLMTrans<T> txn{};
-  txn.op = ShiftRegTLMTrans<T>::Op::CLEAR;
+  ShiftRegTLMTrans<Value> txn{};
+  txn.op = ShiftRegTLMTrans<Value>::Op::CLEAR;
 
   tlm::tlm_generic_payload trans;
   sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
@@ -351,7 +316,14 @@ template <typename E>
 ComplexPlain<typename E::Eval_T>
 R2SdfStageTLM<E>::cmul_mul_tlm(const ComplexPlain<T>& a,
                                const ComplexPlain<T>& b) {
-  ComplexMulTLMTrans<T> txn{};
+  const auto y = cmul_mul_fixed({Value(a.re), Value(a.im)}, {Value(b.re), Value(b.im)});
+  return {static_cast<T>(y.re.to_double()), static_cast<T>(y.im.to_double())};
+}
+
+template <typename E>
+typename R2SdfStageTLM<E>::WorkCx
+R2SdfStageTLM<E>::cmul_mul_fixed(const WorkCx& a, const WorkCx& b) {
+  ComplexMulTLMTrans<Value> txn{};
   txn.a = a;
   txn.b = b;
 
@@ -442,7 +414,9 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
 
     // process second half
     for (std::size_t i = 0; i < half; ++i) {
-      const ComplexPlain<T> delayed_plain = shiftreg_step_tlm(to_plain(in[base + half + i]));
+      const auto delayed = shiftreg->peek();
+      const ComplexPlain<T> delayed_plain{static_cast<T>(delayed.re.to_double()),
+                                         static_cast<T>(delayed.im.to_double())};
 
       const CxT a(delayed_plain.re, delayed_plain.im);
       const CxT b = in[base + half + i];
@@ -582,6 +556,13 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
             << " out_hi=" << stdcmplx_to_string(out[base + half + i]);
         write_fft_trace_line(oss.str());
       }
+      // Gao Fig. 7.25 variant: sum feeds back into the reused delay;
+      // difference takes the immediate output/rotation path.
+      (void)shiftreg_step_tlm(to_plain(out[base + i]));
+    }
+    for (std::size_t i = 0; i < half; ++i) {
+      const auto sum = shiftreg_step_tlm(ComplexPlain<T>{});
+      out[base + i] = CxT(sum.re, sum.im);
     }
   }
 
@@ -595,6 +576,37 @@ void R2SdfStageTLM<E>::process_block(const std::vector<CxT>& in,
 // -----------------------------------------------------------------------------
 // R2SdfFFTTLM
 // -----------------------------------------------------------------------------
+template <typename E>
+void R2SdfStageTLM<E>::process_fixed_block(const std::vector<WorkCx>& in, std::vector<WorkCx>& out,
+                                          bool inverse, bool distributed, FFTFixedArithmetic<E>& arithmetic) {
+  if (!is_init || in.size() != fft_size) throw std::invalid_argument("FFT fixed stage is uninitialized or wrong size");
+  out.resize(fft_size);
+  const auto span = get_span();
+  const auto half = span / 2;
+  for (std::size_t base = 0; base < fft_size; base += span) {
+    shiftreg_clear_tlm();
+    for (std::size_t i = 0; i < half; ++i) (void)shiftreg_step_fixed(in[base + i]);
+    for (std::size_t i = 0; i < half; ++i) {
+      const auto a = shiftreg->peek();
+      const auto& b = in[base + half + i];
+      std::size_t k = R2SdfSchedule::twiddle_index(fft_size, stage_idx, flow_mode, i);
+      bool use = get_ctrl_tw_slot() >= 0;
+      if (use_ctrl && ctrl && use) {
+        const auto sigs = ctrl->decode_from_count(base + half + i);
+        const auto slot = static_cast<std::size_t>(get_ctrl_tw_slot());
+        k = sigs.tw_addr_global[slot];
+        use = sigs.twdlrom_en[slot];
+      }
+      const auto y = arithmetic.butterfly(a, b, arithmetic.twiddle(k), use, flow_mode == FFTFlowMode::DIT,
+          inverse, stage_idx, arithmetic.shift(stage_idx, inverse, distributed),
+          [this](const auto& x, const auto& w) { return cmul_mul_fixed(x, w); });
+      (void)shiftreg_step_fixed(y.y0);
+      out[base + half + i] = y.y1;
+    }
+    for (std::size_t i = 0; i < half; ++i) out[base + i] = shiftreg_step_fixed(WorkCx{});
+  }
+}
+
 template <typename E>
 std::unique_ptr<R2SdfFFTTLM<E>>
 R2SdfFFTTLM<E>::create(Context<E>& ctx,
@@ -618,6 +630,8 @@ R2SdfFFTTLM<E>::R2SdfFFTTLM(Context<E>& ctx,
       flow_mode(fm),
       fft_dir(fd),
       scale_each_stage(E::scale_each_stage),
+      fixedpoint_eval(ctx.arg.fixedpoint_eval),
+      arithmetic(fftsz),
       use_ctrl(E::use_ctrl) {
   if (ctx.arg.trace) {
     const fs::path dir = ctx.arg.output.empty() ? fs::path("r2sdf_fft_traces") : fs::path(ctx.arg.output);
@@ -664,10 +678,15 @@ void R2SdfFFTTLM<E>::get_cmplxifft(const VecC& in, VecC& out) const {
 
 template <typename E>
 void R2SdfFFTTLM<E>::allocate_state(Context<E>& ctx) {
+  if (is_init) return;
+  const auto status = sc_core::sc_get_status();
+  if (status != sc_core::SC_ELABORATION && status != sc_core::SC_BEFORE_END_OF_ELABORATION) {
+    throw std::logic_error("FFT modules must be allocated before simulation starts");
+  }
   validate_fft_size();
   allocate_twiddle(ctx);
 
-  if (use_ctrl && !ctrl) {
+  if (!ctrl) {
     ctrl = R2SdfCtrlTLM<E>::create(ctx, sc_core::sc_gen_unique_name("r2sdf_ctrl"), 
                                    flow_mode, fft_size);
   }
@@ -692,6 +711,7 @@ void R2SdfFFTTLM<E>::allocate_state(Context<E>& ctx) {
 
 template <typename E>
 void R2SdfFFTTLM<E>::state_reset() {
+  arithmetic.reset_stats();
   for (auto& stg : r2sdfstgs) {
     stg->reset_state();
   }
@@ -708,11 +728,14 @@ void R2SdfFFTTLM<E>::close_trace(Context<E>& ctx) {
 
 template <typename E>
 void R2SdfFFTTLM<E>::update_hyperparams(const json& params) {
+  if (params.contains("quantization")) arithmetic.configure(params.at("quantization"));
+  if (params.contains("fixedpoint_eval")) fixedpoint_eval = params.at("fixedpoint_eval").template get<bool>();
   if (params.contains("scale_each_stage")) {
     scale_each_stage = params.at("scale_each_stage").template get<bool>();
   }
   if (params.contains("use_ctrl")) {
     use_ctrl = params.at("use_ctrl").template get<bool>();
+    for (auto& stage : r2sdfstgs) stage->set_use_ctrl(use_ctrl);
   }
 }
 
@@ -723,7 +746,11 @@ json R2SdfFFTTLM<E>::get_hyperparams() const {
     {"fft_size", fft_size},
     {"flow_mode", flow_mode == FFTFlowMode::DIT ? "dit" : "dif"},
     {"scale_each_stage", scale_each_stage},
-    {"use_ctrl", use_ctrl}
+    {"use_ctrl", use_ctrl},
+    {"fixedpoint_eval", fixedpoint_eval},
+    {"architecture", "frame_block_radix2"},
+    {"latency_model", "serial_work_estimate_ns"},
+    {"quantization", arithmetic.configuration()}
   };
 }
 
@@ -741,6 +768,8 @@ json R2SdfFFTTLM<E>::serialize(Context<E>& ctx) const {
     {"use_ctrl", use_ctrl},
     {"is_init", is_init},
     {"nstages", get_nstages()},
+    {"fixedpoint_eval", fixedpoint_eval},
+    {"quantization", arithmetic.configuration()},
     {"last_fftin", cvec_to_json(last_fftin)},
     {"last_fftout", cvec_to_json(last_fftout)}
   };
@@ -763,18 +792,15 @@ void R2SdfFFTTLM<E>::deserialize(Context<E>& ctx, const json& data) {
   }
 
   if (data.contains("fft_size")) {
-    fft_size = data.at("fft_size").template get<std::size_t>();
+    if (fft_size != data.at("fft_size").template get<std::size_t>()) {
+      throw std::invalid_argument("FFT restore cannot change elaborated fft_size");
+    }
   }
 
   if (data.contains("flow_mode")) {
     const auto fm = data.at("flow_mode").template get<std::string>();
-    if (fm == "dit") {
-      flow_mode = FFTFlowMode::DIT;
-    } else if (fm == "dif") {
-      flow_mode = FFTFlowMode::DIF;
-    } else {
-      throw std::runtime_error("Invalid flow_mode in FFT deserialization");
-    }
+    if (fm != (flow_mode == FFTFlowMode::DIT ? "dit" : "dif"))
+      throw std::invalid_argument("FFT restore cannot change elaborated flow_mode");
   }
 
   if (data.contains("scale_each_stage")) {
@@ -787,14 +813,14 @@ void R2SdfFFTTLM<E>::deserialize(Context<E>& ctx, const json& data) {
 
   validate_fft_size();
 
-  // Rebuild internal state so restored object is immediately usable
-  twiddle_mem.reset();
-  ctrl.reset();
-  r2sdfstgs.clear();
-  is_init = false;
-  allocate_state(ctx);
+  // Runtime restore changes data/configuration only; SystemC hierarchy and
+  // socket bindings are immutable after elaboration.
+  update_hyperparams(data);
+  if (!is_init) allocate_state(ctx);
 
   if (data.contains("twiddle_mem") && !data.at("twiddle_mem").is_null()) {
+    if (data.at("twiddle_mem").at("size").template get<std::size_t>() != twiddle_mem->size())
+      throw std::invalid_argument("FFT restore twiddle ROM size mismatch");
     twiddle_mem->deserialize(ctx, data.at("twiddle_mem"));
   }
 
@@ -857,10 +883,11 @@ void R2SdfFFTTLM<E>::b_transport(tlm::tlm_generic_payload& trans,
   txn->error.clear();
 
   const auto nstg = get_nstages();
-  const double btfly_delay = static_cast<double>(nstg * E::butterfly_latency);
-  const double mem_delay = static_cast<double>(nstg * E::memory_latency);
-  const double twdl_delay = static_cast<double>((nstg > 0 ? nstg - 1 : 0) * E::twiddle_latency);
-  const double mul_delay = static_cast<double>((nstg > 0 ? nstg - 1 : 0) * E::cmplxmul_latency);
+  const double butterflies = static_cast<double>(fft_size / 2);
+  const double btfly_delay = butterflies * static_cast<double>(nstg * E::butterfly_latency);
+  const double mem_delay = 2 * butterflies * static_cast<double>(nstg * E::memory_latency);
+  const double twdl_delay = butterflies * static_cast<double>((nstg - 1) * E::twiddle_latency);
+  const double mul_delay = butterflies * static_cast<double>((nstg - 1) * E::cmplxmul_latency);
   const sc_core::sc_time frame_delay(btfly_delay + mem_delay + twdl_delay + mul_delay, sc_core::SC_NS);
 
   try {
@@ -990,20 +1017,12 @@ void R2SdfFFTTLM<E>::dump_state(Context<E>& ctx, const std::string& desc) const 
 
 template <typename E>
 void R2SdfFFTTLM<E>::validate_fft_size() const {
-  if (fft_size == 0 || ((fft_size & (fft_size - 1)) != 0)) {
-    throw std::invalid_argument("R2SdfFFTTLM: fft_size must be power-of-2");
-  }
+  (void)R2SdfSchedule::nstages(fft_size);
 }
 
 template <typename E>
 std::size_t R2SdfFFTTLM<E>::get_nstages() const {
-  std::size_t n = fft_size;
-  std::size_t s = 0;
-  while (n > 1) {
-    n >>= 1;
-    ++s;
-  }
-  return s;
+  return R2SdfSchedule::nstages(fft_size);
 }
 
 template <typename E>
@@ -1011,11 +1030,10 @@ void R2SdfFFTTLM<E>::allocate_twiddle(Context<E>& ctx) {
   const std::size_t mem_size = 2 * fft_size;
   std::vector<T> init(mem_size, T(0));
 
-  const T pi = static_cast<T>(3.14159265358979323846);
   for (std::size_t k = 0; k < fft_size; ++k) {
-    const T ang =static_cast<T>(-2) * pi * static_cast<T>(k) / static_cast<T>(fft_size);
-    init[2 * k]     = std::cos(ang);
-    init[2 * k + 1] = std::sin(ang);
+    const auto w = R2SdfSchedule::twiddle(fft_size, k);
+    init[2 * k] = static_cast<T>(w.real());
+    init[2 * k + 1] = static_cast<T>(w.imag());
   }
 
   twiddle_mem = SyscMemory<E>::create(
@@ -1055,6 +1073,35 @@ void R2SdfFFTTLM<E>::process_frame(const VecC& in,
   auto* self = const_cast<R2SdfFFTTLM<E>*>(this);
   self->last_fftin = in;
 
+  if (fixedpoint_eval) {
+    using WorkCx = typename FFTFixedArithmetic<E>::Cx;
+    using Value = typename FFTFixedArithmetic<E>::Value;
+    arithmetic.reset_stats();
+    std::vector<WorkCx> cur;
+    cur.reserve(fft_size);
+    for (const auto& z : in) cur.push_back(arithmetic.input({Value(z.real()), Value(z.imag())}));
+    const auto reverse = [&] {
+      for (std::size_t i = 0; i < fft_size; ++i) {
+        const auto j = R2SdfSchedule::bit_reverse(i, R2SdfSchedule::nstages(fft_size));
+        if (i < j) std::swap(cur[i], cur[j]);
+      }
+    };
+    if (flow_mode == FFTFlowMode::DIT) reverse();
+    for (auto& stage : self->r2sdfstgs) {
+      std::vector<WorkCx> next;
+      stage->process_fixed_block(cur, next, inverse, scale_each_stage, arithmetic);
+      cur.swap(next);
+    }
+    if (flow_mode == FFTFlowMode::DIF) reverse();
+    out.resize(fft_size);
+    for (std::size_t i = 0; i < fft_size; ++i) {
+      const auto z = arithmetic.output(cur[i], inverse, scale_each_stage);
+      out[i] = CxT(static_cast<T>(z.re.to_double()), static_cast<T>(z.im.to_double()));
+    }
+    self->last_fftout = out;
+    return;
+  }
+
   VecC cur = in;
 
   if (flow_mode == FFTFlowMode::DIT) {
@@ -1073,12 +1120,12 @@ void R2SdfFFTTLM<E>::process_frame(const VecC& in,
       tracefile->write_line(oss.str());
     }
 
-    // Only IFFT should receive 1/N normalization.
-    // If scale_each_stage is true, radix-2 scaling is 1/2 per stage.
-    if (inverse && scale_each_stage) {
-      const T half = T(0.5);
+    // Match the architecture's gain schedule in both numerical modes.
+    const unsigned right_shift = arithmetic.shift(s, inverse, scale_each_stage);
+    if (right_shift != 0) {
+      const T scale = static_cast<T>(std::ldexp(1.0, -static_cast<int>(right_shift)));
       for (auto& z : nxt) {
-        z *= half;
+        z *= scale;
       }
     }
 
@@ -1294,9 +1341,9 @@ private:
 
     VecC in(fftsize, CxT(0, 0));
     in[0] = CxT(1, 0);
-    in[1] = CxT(2, -1);
-    in[2] = CxT(0, 0.5);
-    in[3] = CxT(-1, 0.25);
+    if (fftsize > 1) in[1] = CxT(2, -1);
+    if (fftsize > 2) in[2] = CxT(0, 0.5);
+    if (fftsize > 3) in[3] = CxT(-1, 0.25);
 
     if (ctx.arg.fixedpoint_eval) {
       in = cmplxvec_from_archsyscfx<E>(in);
@@ -1344,7 +1391,7 @@ private:
 
     VecC in_freq(fftsize, CxT(0, 0));
     in_freq[0] = CxT(1, 0);
-    in_freq[2] = CxT(0.5, -0.25);
+    if (fftsize > 2) in_freq[2] = CxT(0.5, -0.25);
 
     if (ctx.arg.fixedpoint_eval) {
       in_freq = cmplxvec_from_archsyscfx<E>(in_freq);
@@ -1391,10 +1438,7 @@ private:
     }
 
     VecR in(fftsize, T(0));
-    in[0] = T(1);
-    in[1] = T(2);
-    in[2] = T(3);
-    in[3] = T(4);
+    for (std::size_t i = 0; i < std::min<std::size_t>(4, fftsize); ++i) in[i] = static_cast<T>(i + 1);
 
     if (ctx.arg.fixedpoint_eval) {
       in = vec_from_archsyscfx<E>(in);
@@ -1471,9 +1515,8 @@ bool R2SdfFFTTLM<E>::run_testbench(Context<E>& ctx) {
 
   const FFTDirection tb_dir = ctx.arg.compute_ifft ? FFTDirection::IFFT : FFTDirection::FFT;
 
-  auto dut = R2SdfFFTTLM<E>::create(
-    ctx, sc_core::sc_module_name("r2sdf_fft_dut"),
-    tb_fftsize, E::use_dit ? FFTFlowMode::DIT : FFTFlowMode::DIF, tb_dir);
+  auto dut = R2SdfFFTTLM<E>::create(ctx, sc_core::sc_module_name("r2sdf_fft_dut"),
+                                    tb_fftsize, E::use_dit ? FFTFlowMode::DIT : FFTFlowMode::DIF, tb_dir);
 
   dut->allocate_state(ctx);
 

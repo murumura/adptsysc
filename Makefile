@@ -34,6 +34,12 @@ tsan-en := $(call normalize_onoff,$(tsan-en))
 njob ?= 1
 NUM_CMAKE_JOBS ?= $(njob)
 
+CMAKE ?= cmake
+CTEST ?= ctest
+CMAKE_ARGS ?=
+ADAPTIVE_BUILD_DIR ?= ./build/adaptive
+ADAPTIVE_CTEST_ARGS ?=
+
 FFT_FX_TOL ?= 1e-2
 FFT_TRACE_OUT ?= $(cur_dir)/build/r2sdf_fft_traces
 WBCIC_FX_TOL ?= 1e-2
@@ -46,13 +52,22 @@ WBCIC_PYTHON ?= python3
 WBCIC_M ?= 16
 WBCIC_K ?= 4
 WBCIC_B ?= 0
+SRRC_OUT ?= $(cur_dir)/build/srrc_testvectors
+SRRC_TRACE ?= --trace
+SRRC_WAVEFORM ?= --waveform
+SRRC_LOAD_DESIGN ?=
+SRRC_LOAD_TRACE ?=
+
+.PHONY: build-srrc-engine run-srrc-model run-srrc-fixed run-srrc-all
 
 .PHONY: \
 	build \
 	build-test \
 	build-dsp-test \
+	build-adaptive-test \
 	run-test \
 	run-dsp-test \
+	run-adaptive-test \
 	run-mem-sim \
 	run-mem-hex \
 	run-mem-raw \
@@ -92,18 +107,24 @@ WBCIC_B ?= 0
 # ============================================================================================
 
 build:
-	cmake \
+	$(CMAKE) \
 		-DADPT_TEST=OFF \
+		-DADPT_TESTONLY=OFF \
+		-DADPT_TEST_UTILS=OFF \
+		-DADPT_TEST_DSPLIB=OFF \
+		-DADPT_ADAPTIVE_ONLY=OFF \
 		-DADPT_DBUG=$(dbg) \
 		-DADPT_USE_SYSTEMC_AMS=$(sysc-ams-en) \
 		-DADPT_USE_ASAN=$(asan-en) \
 		-DADPT_USE_TSAN=$(tsan-en) \
+		$(CMAKE_ARGS) \
 		-B ./build -S .
-	cmake --build ./build --parallel $(NUM_CMAKE_JOBS)
+	$(CMAKE) --build ./build --parallel $(NUM_CMAKE_JOBS)
 
 build-test:
-	cmake \
+	$(CMAKE) \
 		-DADPT_TEST=ON \
+		-DADPT_ADAPTIVE_ONLY=OFF \
 		-DADPT_DBUG=$(dbg) \
 		-DADPT_TEST_UTILS=$(test-utils) \
 		-DADPT_TESTONLY=$(test-only) \
@@ -111,12 +132,14 @@ build-test:
 		-DADPT_USE_SYSTEMC_AMS=$(sysc-ams-en) \
 		-DADPT_USE_ASAN=$(asan-en) \
 		-DADPT_USE_TSAN=$(tsan-en) \
+		$(CMAKE_ARGS) \
 		-B ./build -S .
-	cmake --build ./build --parallel $(NUM_CMAKE_JOBS)
+	$(CMAKE) --build ./build --parallel $(NUM_CMAKE_JOBS)
 
 build-dsp-test:
-	cmake \
+	$(CMAKE) \
 		-DADPT_TEST=ON \
+		-DADPT_ADAPTIVE_ONLY=OFF \
 		-DADPT_DBUG=$(dbg) \
 		-DADPT_TEST_UTILS=OFF \
 		-DADPT_TESTONLY=ON \
@@ -124,14 +147,33 @@ build-dsp-test:
 		-DADPT_USE_SYSTEMC_AMS=$(sysc-ams-en) \
 		-DADPT_USE_ASAN=OFF \
 		-DADPT_USE_TSAN=OFF \
+		$(CMAKE_ARGS) \
 		-B ./build -S .
-	cmake --build ./build --parallel $(NUM_CMAKE_JOBS)
+	$(CMAKE) --build ./build --parallel $(NUM_CMAKE_JOBS)
+
+build-adaptive-test:
+	$(CMAKE) \
+		-DADPT_ADAPTIVE_ONLY=ON \
+		-DADPT_TEST=ON \
+		-DADPT_TESTONLY=ON \
+		-DADPT_TEST_UTILS=OFF \
+		-DADPT_TEST_DSPLIB=OFF \
+		-DADPT_DBUG=$(dbg) \
+		-DADPT_USE_SYSTEMC_AMS=OFF \
+		-DADPT_USE_ASAN=$(asan-en) \
+		-DADPT_USE_TSAN=$(tsan-en) \
+		$(CMAKE_ARGS) \
+		-B "$(ADAPTIVE_BUILD_DIR)" -S .
+	$(CMAKE) --build "$(ADAPTIVE_BUILD_DIR)" --target adptsysc-adaptive-test --parallel $(NUM_CMAKE_JOBS)
 
 run-test: build-test
 	./build/bin/adptsysc-test
 
 run-dsp-test: build-dsp-test
 	./build/bin/adptsysc-test
+
+run-adaptive-test: build-adaptive-test
+	$(CTEST) --test-dir "$(ADAPTIVE_BUILD_DIR)" --output-on-failure $(ADAPTIVE_CTEST_ARGS)
 
 # ============================================================================================
 # SyscMemory TLM tests
@@ -285,15 +327,17 @@ run-cycle-all: \
 # ============================================================================================
 
 build-wbcic-engine:
-	cmake \
+	$(CMAKE) \
 		-DADPT_TEST=OFF \
 		-DADPT_TESTONLY=OFF \
+		-DADPT_ADAPTIVE_ONLY=OFF \
 		-DADPT_DBUG=$(dbg) \
 		-DADPT_USE_SYSTEMC_AMS=OFF \
 		-DADPT_USE_ASAN=$(asan-en) \
 		-DADPT_USE_TSAN=$(tsan-en) \
+		$(CMAKE_ARGS) \
 		-B ./build -S .
-	cmake --build ./build --parallel $(NUM_CMAKE_JOBS)
+	$(CMAKE) --build ./build --parallel $(NUM_CMAKE_JOBS)
 
 run-wbcic-engine: build-wbcic-engine
 	./build/bin/adptsysc \
@@ -391,3 +435,17 @@ clean:
 		*.bin \
 		svtrace \
 		./build/
+# SRRC accepted-stream golden engine testbenches (61.2 MHz default).
+build-srrc-engine: build-wbcic-engine
+
+run-srrc-model: build-srrc-engine
+	./build/bin/adptsysc --run-testbench -e pulse_shaping_srrc_model \
+		$(SRRC_TRACE) $(SRRC_WAVEFORM) $(SRRC_LOAD_DESIGN) $(SRRC_LOAD_TRACE) \
+		--output="$(SRRC_OUT)/floating" --verbose
+
+run-srrc-fixed: build-srrc-engine
+	./build/bin/adptsysc --run-testbench -e pulse_shaping_srrc_fixed_model \
+		--fixedpoint-eval $(SRRC_TRACE) $(SRRC_WAVEFORM) $(SRRC_LOAD_DESIGN) $(SRRC_LOAD_TRACE) \
+		--output="$(SRRC_OUT)/fixed" --verbose
+
+run-srrc-all: run-srrc-model run-srrc-fixed

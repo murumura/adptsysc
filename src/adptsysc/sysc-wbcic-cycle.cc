@@ -76,7 +76,7 @@ private:
     std::deque<double> pending;
     std::deque<unsigned> pending_phases;
     std::vector<double> expected, observed;
-    const auto input = wbcic_test_detail::samples(mode, Interpolate ? 32 : 256);
+    const auto input = wbcic_detail::get_samples(mode, Interpolate ? 32 : 256);
     std::size_t sent = 0;
     bool offered = false;
     bool held_valid = false;
@@ -126,7 +126,7 @@ private:
         if (pending.empty()) throw std::runtime_error("unexpected WBCIC cycle output");
         if (phase.read() != pending_phases.front()) throw std::runtime_error("WBCIC cycle output phase mismatch");
         const double value = out_data.read();
-        wbcic_test_detail::close_enough(value, pending.front(), mode + " output " +
+        wbcic_detail::close_enough(value, pending.front(), mode + " output " +
                                                                std::to_string(observed.size()));
         observed.push_back(value);
         pending.pop_front();
@@ -143,7 +143,7 @@ private:
       throw std::runtime_error("WBCIC cycle stream failed to drain: " + mode);
     }
     const auto root = ctx.arg.output.empty() ? fs::path("wbcic_testvectors") : fs::path(ctx.arg.output);
-    wbcic_test_detail::export_case(ctx, root, std::string(Interpolate ? "interpolate_" : "decimate_") + mode,
+    wbcic_detail::export_case(ctx, root, std::string(Interpolate ? "interpolate_" : "decimate_") + mode,
                                    Interpolate ? "WbCicInterpolatorCycle" : "WbCicDecimatorCycle",
                                    observed, expected);
     Out(ctx) << "[WBCIC-CYCLE] PASS " << (Interpolate ? "1:M " : "M:1 ") << mode
@@ -164,10 +164,13 @@ private:
 template <typename E, bool Interpolate>
 bool run_cycle_testbench(Context<E>& ctx) {
   try {
-    if (ctx.arg.fixedpoint_eval) throw std::invalid_argument("WBCIC cycle arithmetic is floating point");
+    if (ctx.arg.fixedpoint_eval) 
+      throw std::invalid_argument("WBCIC cycle arithmetic is floating point");
     WbCicCycleBench<E, Interpolate> bench("wbcic_cycle_bench", ctx);
-    const auto params = wbcic_test_detail::load_tap_hyperparams(ctx, Interpolate);
+    const auto params = wbcic_detail::load_tap_hyperparams(ctx, Interpolate);
     bench.configure(params ? *params : bench.dut.get_hyperparams());
+    const auto root = ctx.arg.output.empty() ? fs::path("wbcic_testvectors") : fs::path(ctx.arg.output);
+    wbcic_detail::export_fir_taps(ctx, root, Interpolate);
     sc_core::sc_trace_file* waveform = nullptr;
     if (ctx.arg.waveform) {
       const auto directory = ctx.arg.output.empty() ? fs::path("wbcic_testvectors") : fs::path(ctx.arg.output);

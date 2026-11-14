@@ -258,7 +258,7 @@ int plot_psd(const PsdInfo& psd, const std::string& title  = "PSD",
               bool log_freq = false, bool linear = false);
 
 template <std::floating_point T>
-std::vector<T>
+std::vector<T> 
 linspace(T start, T end, const std::size_t size) {
   std::vector<T> out;
 

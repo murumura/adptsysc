@@ -4,6 +4,7 @@
 #include <tlm>
 #include <tlm_utils/simple_target_socket.h>
 #include <adptsysc/design-lib.hh>
+#include <adptsysc/sysc-cmplxmul-common.hh>
 
 namespace adptsysc {
 
@@ -21,10 +22,7 @@ public:
   }
 
   ComplexPlain<T> mul(const ComplexPlain<T>& a, const ComplexPlain<T>& b) const {
-    ComplexPlain<T> y{};
-    y.re = a.re * b.re - a.im * b.im;
-    y.im = a.re * b.im + a.im * b.re;
-    return y;
+    return complex_multiply_plain(a, b);
   }
 
 private:

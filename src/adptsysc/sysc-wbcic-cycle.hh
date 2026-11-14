@@ -103,7 +103,8 @@ public:
   }
 
   void update_hyperparams(const json& params) override {
-    if (accepted_input_count) throw std::logic_error("Reset WBCIC cycle before changing hyperparameters");
+    if (accepted_input_count) 
+      throw std::logic_error("Reset WBCIC cycle before changing hyperparameters");
     wbcic_detail::validate_topology_taps<E>(params, false);
     reset_state();
   }
@@ -126,7 +127,9 @@ private:
   WbCicCycleStage<Gain> post_scale;
   std::size_t accepted_input_count{0};
 
-  void drive_ready() { in_ready.write(!reset.read() && (!out_valid.read() || out_ready.read())); }
+  void drive_ready() { 
+    in_ready.write(!reset.read() && (!out_valid.read() || out_ready.read())); 
+  }
 
   void reset_state() {
     accepted_input_count = 0;
@@ -168,7 +171,8 @@ private:
 };
 
 template <typename E>
-class WbCicInterpolatorCycle : public sc_core::sc_module, public ObjectWithMutableHyperparams {
+class WbCicInterpolatorCycle : public sc_core::sc_module, 
+                               public ObjectWithMutableHyperparams {
   using Integrator = CicIntegrator<double, E::k>;
   using Comb = CicComb<double, E::k>;
   using Comp = CicCompensator<double>;

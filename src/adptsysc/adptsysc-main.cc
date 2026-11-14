@@ -9,6 +9,7 @@
 #include <adptsysc/sysc-wbcic-engine.hh>
 #include <adptsysc/sysc-wbcic-tlm.hh>
 #include <adptsysc/sysc-wbcic-cycle.hh>
+#include <adptsysc/sysc-psSrrc-engine.hh>
 namespace adptsysc {
 
 template <typename E>
@@ -80,6 +81,14 @@ int redo_main(std::string_view target, int argc, char** argv) {
     if (target == WidebandCicInterpolatorCycleArch::name)
       return adptsysc_main<WidebandCicInterpolatorCycleArch>(argc, argv);
       
+  if constexpr (HAVE_PulseShapeSrrcSharedArch)
+    if (target == PulseShapeSrrcSharedArch::name)
+      return adptsysc_main<PulseShapeSrrcSharedArch>(argc, argv);
+
+  if constexpr (HAVE_PulseShapeSrrcFixedArch)
+    if (target == PulseShapeSrrcFixedArch::name)
+      return adptsysc_main<PulseShapeSrrcFixedArch>(argc, argv);
+
   std::abort();
 }
 

@@ -16,9 +16,42 @@
 #include <string>
 #include <vector>
 
-namespace adptsysc::wbcic_test_detail {
+namespace adptsysc::wbcic_detail {
 
-inline std::vector<double> samples(const std::string& mode, std::size_t count) {
+// FIR-equivalent reference coefficients for $readmemh; the CIC topology does not need a ROM.
+// WbCicCoeffs use signed Q2.30 with convergent rounding, independently of the Q format of the I/O vectors.
+template <typename E>
+void export_fir_taps(Context<E>& ctx, const fs::path& directory, bool interpolate) {
+  using Coeff = sc_dt::sc_fixed<32, 2, sc_dt::SC_RND_CONV, sc_dt::SC_SAT>;
+  if (!ctx.arg.trace) return;
+  const json taps = interpolate ? WbCicInterpFirRef<E>().get_hyperparams()
+                                : WbCicDeciFirRef<E>().get_hyperparams();
+  const std::string stem = interpolate ? "WbCicInterpFirRef.taps" : "WbCicDeciFirRef.taps";
+  const fs::path tap_dir = directory / (interpolate ? "wbcic_interpolate" : "wbcic_decimate");
+  auto mem = OutputFile<E>::open(ctx, tap_dir / (stem + ".mem"));
+  auto json_out = OutputFile<E>::open(ctx, tap_dir / (stem + ".json"));
+  json description = taps;
+  description["rom"] = {{"word_bits", 32}, {"integer_bits", 2}, {"rounding", "SC_RND_CONV"},
+                         {"overflow", "SC_SAT"}, {"encoding", "twos_complement_hex"}};
+  json_out->write_line(description.dump(2));
+  json_out->close(ctx);
+  const double max_value = 2.0 - std::ldexp(1.0, -30);
+  for (const double tap : taps.at("taps").get<std::vector<double>>()) {
+    if (!std::isfinite(tap) || tap < -2.0 || tap > max_value) {
+      throw std::runtime_error(stem + ": coefficient outside signed Q2.30 range");
+    }
+    const Coeff quantized = tap;
+    // to_hex() may include an extra fractional nibble for Q2.30; encode exactly 32 ROM bits.
+    const auto signed_word = std::llround(quantized.to_double() * std::ldexp(1.0, 30));
+    std::ostringstream word;
+    word << std::hex << std::setw(8) << std::setfill('0') << static_cast<std::uint32_t>(signed_word);
+    mem->write_line(word.str());
+  }
+  mem->close(ctx);
+}
+
+inline std::vector<double> 
+get_samples(const std::string& mode, std::size_t count) {
   std::vector<double> values(count, 0.0);
   if (mode == "impulse") {
     values[0] = 0.5;
@@ -44,7 +77,8 @@ inline void close_enough(double actual, double expected, const std::string& loca
 }
 
 template <typename E>
-std::optional<json> load_tap_hyperparams(Context<E>& ctx, bool interpolator) {
+std::optional<json> 
+load_tap_hyperparams(Context<E>& ctx, bool interpolator) {
   if (ctx.arg.load_tap_json.empty()) return std::nullopt;
   std::ifstream input(ctx.arg.load_tap_json);
   if (!input) throw std::runtime_error("cannot open WBCIC tap JSON: " + ctx.arg.load_tap_json);
@@ -98,4 +132,4 @@ void export_case(Context<E>& ctx, const fs::path& root, const std::string& mode,
   }
 }
 
-}  // namespace adptsysc::wbcic_test_detail
+}  // namespace adptsysc::wbcic_detail

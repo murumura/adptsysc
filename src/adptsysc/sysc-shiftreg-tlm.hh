@@ -13,13 +13,8 @@ class ComplexShiftRegisterTLM : public sc_core::sc_module {
 public:
   tlm_utils::simple_target_socket<ComplexShiftRegisterTLM> targ_socket{"targ_socket"};
 
-  ComplexShiftRegisterTLM(
-      sc_core::sc_module_name name,
-      std::size_t depth,
-      sc_core::sc_time sample_period = sc_core::sc_time(1, sc_core::SC_NS))
-      : sc_core::sc_module(name),
-        sample_period(sample_period),
-        reg(depth) {
+  ComplexShiftRegisterTLM(sc_core::sc_module_name name, std::size_t depth, sc_core::sc_time sample_period = sc_core::sc_time(1, sc_core::SC_NS))
+      : sc_core::sc_module(name), sample_period(sample_period), reg(depth) {
     if (reg.empty()) {
       SC_REPORT_FATAL(this->name(), "depth must be > 0");
     }
@@ -35,6 +30,12 @@ public:
 
   std::size_t size() const {
     return reg.size();
+  }
+
+  // Zero-time functional inspection lets a feedback client form its next
+  // input from the current delayed sample before committing one STEP.
+  const ComplexPlain<T>& peek() const { 
+    return reg.back(); 
   }
 
   ComplexPlain<T> step(const ComplexPlain<T>& in) {

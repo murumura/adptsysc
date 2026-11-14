@@ -55,8 +55,8 @@ OverlapSaveFdafCycle<E>::OverlapSaveFdafCycle(Context<E>& c,
   if constexpr (requires { E::mu_default; }) {
     mu = static_cast<double>(E::mu_default);
   }
-  if constexpr (requires { E::alpha_default; }) {
-    alpha = static_cast<double>(E::alpha_default);
+  if constexpr (requires { E::alpha; }) {
+    alpha = static_cast<double>(E::alpha);
   }
   if constexpr (requires { E::eps_default; }) {
     eps = static_cast<double>(E::eps_default);
@@ -68,10 +68,7 @@ OverlapSaveFdafCycle<E>::OverlapSaveFdafCycle(Context<E>& c,
   validate_config();
   pow_est.assign(fft_size, eps);
 
-  fft_core = R2SdfFFTCycle<E>::create(
-      ctx, "fdaf_fft_core", fft_size,
-      E::use_dit ? FFTFlowMode::DIT : FFTFlowMode::DIF);
-
+  fft_core = R2SdfFFTCycle<E>::create(ctx, "fdaf_fft_core", fft_size, E::use_dit ? FFTFlowMode::DIT : FFTFlowMode::DIF);
   fft_core->clk(clk);
   fft_core->reset(reset);
   fft_core->inverse(fft_inverse);

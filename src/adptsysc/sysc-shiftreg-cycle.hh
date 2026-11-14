@@ -24,7 +24,7 @@ public:
   sc_core::sc_out<T> dout_im{"dout_im"};
 
   ComplexShiftRegisterCycle(sc_core::sc_module_name name, std::size_t depth)
-      : sc_core::sc_module(name), reg_re(depth), reg_im(depth) {
+    : sc_core::sc_module(name), reg_re(depth), reg_im(depth) {
     if (depth == 0) {
       SC_REPORT_FATAL(this->name(), "depth must be > 0");
     }

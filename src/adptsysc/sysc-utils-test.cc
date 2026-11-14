@@ -253,12 +253,7 @@ TEST(SyscFxUtils, ComplexFromArchSyscFx) {
 }
 
 TEST(SyscFxUtils, VectorFromArchSyscFx) {
-  std::vector<float> in = {
-      0.0f,
-      1.25f,
-      -1.25f,
-      1.20f,
-  };
+  std::vector<float> in = {0.0f, 1.25f, -1.25f, 1.20f,};
 
   auto q = vec_from_archsyscfx<TestArch>(in);
 
@@ -271,9 +266,9 @@ TEST(SyscFxUtils, VectorFromArchSyscFx) {
 
 TEST(SyscFxUtils, ComplexVectorFromArchSyscFx) {
   std::vector<std::complex<float>> in = {
-      {1.25f, -1.25f},
-      {0.50f, -0.50f},
-      {1.20f, -1.20f},
+    {1.25f, -1.25f},
+    {0.50f, -0.50f},
+    {1.20f, -1.20f},
   };
 
   auto q = cmplxvec_from_archsyscfx<TestArch>(in);
@@ -312,8 +307,7 @@ TEST(SyscFxUtils, HexWordLengthsMatchArchWidthRoundedUp) {
 }
 
 TEST(SyscFxUtils, RejectsUnsupportedInputBase) {
-  EXPECT_THROW((void)archsyscfx_from_word<TestArch>("10", 10),
-               std::invalid_argument);
+  EXPECT_THROW((void)archsyscfx_from_word<TestArch>("10", 10), std::invalid_argument);
 }
 
 }  // namespace

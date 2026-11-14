@@ -16,3 +16,6 @@
 #cmakedefine01 HAVE_WidebandCicInterpolatorTLMArch
 #cmakedefine01 HAVE_WidebandCicDecimatorCycleArch
 #cmakedefine01 HAVE_WidebandCicInterpolatorCycleArch
+
+#cmakedefine01 HAVE_PulseShapeSrrcSharedArch
+#cmakedefine01 HAVE_PulseShapeSrrcFixedArch

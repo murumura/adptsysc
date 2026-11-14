@@ -1,6 +1,7 @@
 #include <adptsysc/config.hh>
 #include <adptsysc/adptsysc.hh>
 #include <adptsysc/sysc-wbcic-engine.hh>
+#include <adptsysc/sysc-wbcic-test-utils.hh>
 #include <adptsysc/common.hh>
 
 #include <algorithm>
@@ -111,260 +112,111 @@ compute_fig3b_fir_taps(std::size_t m, std::size_t k, int b) {
 
 
 namespace {
-
 constexpr std::size_t k_max_stages = 7;
 constexpr std::size_t k_max_high_rate_delay = 4096;
 constexpr unsigned k_max_systemc_width = 256;
 
-// Calculate the binomial coefficient C(n, r) without using factorials.
+// Binomial form avoids factorial overflow; Q = decimation_factor * differential_delay.
 double binomial_coeff(std::size_t n, std::size_t r) {
-  if (r > n) {
-    return 0.0L;
-  }
-
-  // C(n, r) = C(n, n-r); using the smaller r reduces the number of operations.
+  if (r > n) return 0.0;
   r = std::min(r, n - r);
-
-  double result = 1.0L;
-
+  double result = 1.0;
   for (std::size_t i = 1; i <= r; ++i) {
     result *= static_cast<double>(n - r + i);
     result /= static_cast<double>(i);
   }
-
   return result;
 }
 
-// Calculate ceil(log2(base^exponent)). Under the current limits, the largest gain is 4096^7 = 2^84.
 unsigned compute_word_growth(std::size_t base, std::size_t exponent) {
 #if defined(__SIZEOF_INT128__)
-    using uint128_t = unsigned __int128;
-
-    uint128_t gain = 1;
-
-    for (std::size_t i = 0; i < exponent; ++i) {
-        gain *= static_cast<uint128_t>(base);
-    }
-
-    // For a positive integer x, ceil(log2(x)) is equal to bit_width(x - 1).
-    uint128_t value = gain - 1;
-    unsigned bit_count = 0;
-
-    while (value != 0) {
-        ++bit_count;
-        value >>= 1;
-    }
-
-    return bit_count;
+  using uint128_t = unsigned __int128;
+  uint128_t gain = 1;
+  for (std::size_t i = 0; i < exponent; ++i) gain *= static_cast<uint128_t>(base);
+  uint128_t value = gain - 1;  // ceil(log2(gain)) == bit_width(gain-1).
+  unsigned bits = 0;
+  while (value) { ++bits; value >>= 1; }
+  return bits;
 #else
-    // Portable fallback for compilers that do not support unsigned __int128.
-    double value =
-        static_cast<double>(exponent) * std::log2(static_cast<double>(base));
-
-    const double nearest_integer = std::round(value);
-    const double tolerance = 1.0e-12L * std::max(1.0L, std::fabs(value));
-
-    // Avoid ceil(9.000000000000001) returning 10 when the theoretical value is exactly 9.
-    if (std::fabs(value - nearest_integer) <= tolerance) {
-        value = nearest_integer;
-    }
-
-    return static_cast<unsigned>(std::ceil(value));
+  double value = static_cast<double>(exponent) * std::log2(static_cast<double>(base));
+  const double rounded = std::round(value);
+  if (std::fabs(value - rounded) <= 1.0e-12 * std::max(1.0, std::fabs(value))) value = rounded;
+  return static_cast<unsigned>(std::ceil(value));
 #endif
 }
 
-// Calculate the quantization-error gain for a one-based integrator pruning point.
-double compute_integrator_error_gain(std::size_t integrator_stage, std::size_t stages,
-                                     std::size_t high_rate_delay) {
-  if (integrator_stage == 0 || integrator_stage > stages) {
-    throw std::invalid_argument("Invalid CIC integrator stage");
-  }
-
-  // Last integrator closed form: F_S^2 = Q * C(2S-2, S-1), where Q = R * diff_delay.
-  if (integrator_stage == stages) {
-      const double energy = static_cast<double>(high_rate_delay) * binomial_coeff(2 * stages - 2, stages - 1);
-      return std::sqrt(energy);
-  }
-
-  /*
-    * For 1 <= j < S, evaluate the downstream error impulse response:
-    *
-    *   h_j[k] = sum_l (-1)^l C(S,l) C(S-j+k-Ql, k-Ql)
-    *
-    * and calculate:
-    *
-    *   F_j = sqrt(sum_k h_j[k]^2).
-    */
-  const std::size_t max_sample = (high_rate_delay - 1) * stages + integrator_stage - 1;
-  double energy = 0.0L;
-
-  for (std::size_t sample = 0; sample <= max_sample; ++sample) {
-    double impulse_tap = 0.0L;
-    const std::size_t max_l = std::min(sample / high_rate_delay, stages);
-
-    for (std::size_t l = 0; l <= max_l; ++l) {
-      const std::size_t shifted_sample = sample - high_rate_delay * l;
-      const std::size_t binomial_top = stages - integrator_stage + shifted_sample;
-
-      const double term =
-        binomial_coeff(stages, l) *
-        binomial_coeff(binomial_top, shifted_sample);
-
-      impulse_tap += (l % 2 == 0) ? term : -term;
+// Lyons' downstream error impulse response at the output of integrator j.
+double integrator_error_gain(std::size_t j, std::size_t stages, std::size_t q) {
+  if (j == 0 || j > stages) throw std::invalid_argument("Invalid CIC integrator stage");
+  if (j == stages) return std::sqrt(static_cast<double>(q) * binomial_coeff(2 * stages - 2, stages - 1));
+  double energy = 0.0;
+  for (std::size_t sample = 0; sample <= (q - 1) * stages + j - 1; ++sample) {
+    double tap = 0.0;
+    for (std::size_t l = 0; l <= std::min(sample / q, stages); ++l) {
+      const std::size_t shifted = sample - q * l;
+      const double term = binomial_coeff(stages, l) * binomial_coeff(stages - j + shifted, shifted);
+      tap += l % 2 ? -term : term;
     }
-
-      energy += impulse_tap * impulse_tap;
+    energy += tap * tap;
   }
-
   return std::sqrt(energy);
 }
 
-// Calculate the quantization-error gain for a one-based low-rate comb stage.
-double compute_comb_error_gain(std::size_t comb_stage, std::size_t stages) {
-  if (comb_stage == 0 || comb_stage > stages) {
-    throw std::invalid_argument("Invalid CIC comb stage");
-  }
-
-  // For comb stage c: p = S-c+1 and F^2 = C(2p, p).
-  const std::size_t p = stages - comb_stage + 1;
+double comb_error_gain(std::size_t j, std::size_t stages) {
+  if (j == 0 || j > stages) throw std::invalid_argument("Invalid CIC comb stage");
+  const std::size_t p = stages - j + 1;
   return std::sqrt(binomial_coeff(2 * p, p));
 }
 
-/*
- * Hogenauer/Lyons pruning equation:
- *
- *   B_j = floor(B_T - log2(F_j) - 0.5*log2(2S)).
- */
-unsigned calculate_discarded_lsb(unsigned final_truncation, double error_gain,
-                                 std::size_t stages) {
-  if (!(error_gain > 0.0L) || !std::isfinite(error_gain)) {
-      throw std::runtime_error("Invalid CIC error impulse-response norm");
-  }
-
-  const double noise_adjustment = 0.5L * std::log2(2.0L * static_cast<double>(stages));
-
-  double discarded_bits = static_cast<double>(final_truncation) - std::log2(error_gain) - noise_adjustment;
-
-  if (discarded_bits <= 0.0L) {
-      return 0;
-  }
-
-  // Prevent a value such as 2.999999999999999999 from being incorrectly floored to 2.
-  discarded_bits = std::nextafter(discarded_bits, std::numeric_limits<double>::infinity());
-
-  return static_cast<unsigned>(std::floor(discarded_bits));
+// Hogenauer/Lyons: B_j = floor(B_T - log2(F_j) - 0.5*log2(2S)).
+unsigned allowed_pruning(unsigned final_truncation, double gain, std::size_t stages) {
+  if (!(gain > 0.0) || !std::isfinite(gain)) throw std::runtime_error("Invalid CIC error impulse-response norm");
+  const double raw = static_cast<double>(final_truncation) - std::log2(gain) -
+                     0.5 * std::log2(2.0 * static_cast<double>(stages));
+  if (raw <= 0.0) return 0;
+  return static_cast<unsigned>(std::floor(std::nextafter(raw, std::numeric_limits<double>::infinity())));
 }
-
 }  // namespace
 
-CicPruningPlan compute_cic_static_pruning_plan(
-  std::size_t stages,
-  std::size_t deci_factor,
-  std::size_t diff_delay,
-  unsigned input_width,
-  unsigned output_width,
-  bool preserve_input_precision
-) {
-  if (stages == 0 || stages > k_max_stages || deci_factor < 2 ||
-      diff_delay == 0 || diff_delay > k_max_high_rate_delay ||
-      deci_factor > k_max_high_rate_delay / diff_delay ||
+CicPruningPlan compute_cic_static_pruning_plan(std::size_t stages, std::size_t deci_factor,
+                                               std::size_t diff_delay, unsigned input_width,
+                                               unsigned output_width, bool preserve_input_precision) {
+  if (stages == 0 || stages > k_max_stages || deci_factor < 2 || diff_delay == 0 ||
+      diff_delay > k_max_high_rate_delay || deci_factor > k_max_high_rate_delay / diff_delay ||
       input_width < 2 || output_width < 2) {
     throw std::invalid_argument("Invalid conventional CIC pruning parameters");
   }
-
-  // High-rate equivalent comb delay: Q = R * diff_delay.
-  const std::size_t high_rate_delay = deci_factor * diff_delay;
-
-  // Full-precision CIC width:
-  // W_full = W_in + ceil(stages * log2(high_rate_delay)).
-  const unsigned word_growth = compute_word_growth(high_rate_delay, stages);
-
-  if (input_width > k_max_systemc_width ||
-      word_growth > k_max_systemc_width - input_width) {
+  const std::size_t q = deci_factor * diff_delay;
+  const unsigned growth = compute_word_growth(q, stages);
+  if (input_width > k_max_systemc_width || growth > k_max_systemc_width - input_width) {
     throw std::invalid_argument("CIC full-precision width exceeds SystemC width budget");
   }
-
-  const unsigned full_width = input_width + word_growth;
-
-  if (output_width > full_width) {
-    throw std::invalid_argument("CIC output width exceeds unpruned width");
-  }
+  const unsigned full_width = input_width + growth;
+  if (output_width > full_width) throw std::invalid_argument("CIC output width exceeds unpruned width");
 
   CicPruningPlan plan;
-
-  plan.stages = stages;
-  plan.deci_factor = deci_factor;
-  plan.diff_delay = diff_delay;
-  plan.input_width = input_width;
-  plan.output_width = output_width;
-  plan.full_width = full_width;
+  plan.stages = stages; plan.deci_factor = deci_factor; plan.diff_delay = diff_delay;
+  plan.input_width = input_width; plan.output_width = output_width; plan.full_width = full_width;
   plan.final_truncation = full_width - output_width;
-
-  // Indices:
-  //   [0, stages - 1]       integrator-related pruning points
-  //   [stages, 2*stages-1]  comb pruning points
-  //   [2*stages]            final output
-  const std::size_t final_output_index = 2 * stages;
-
-  plan.discarded_lsb.assign(final_output_index + 1, 0);
-  plan.stage_width.assign(final_output_index + 1, full_width);
-  plan.error_gain.assign(final_output_index + 1, 0.0L);
-
-  // 1. Calculate integrator quantization-error gains.
-  for (std::size_t stage = 1; stage <= stages; ++stage) {
-    const std::size_t index = stage - 1;
-    plan.error_gain[index] = compute_integrator_error_gain(stage, stages, high_rate_delay);
+  const std::size_t final = 2 * stages;
+  plan.discarded_lsb.assign(final + 1, 0);
+  plan.stage_width.assign(final + 1, full_width);
+  plan.error_gain.assign(final + 1, 0.0);
+  for (std::size_t j = 1; j <= stages; ++j) {
+    plan.error_gain[j - 1] = integrator_error_gain(j, stages, q);
+    plan.error_gain[stages + j - 1] = comb_error_gain(j, stages);
   }
-
-  // 2. Calculate comb quantization-error gains.
-  for (std::size_t stage = 1; stage <= stages; ++stage) {
-    const std::size_t index = stages + stage - 1;
-
-    plan.error_gain[index] = compute_comb_error_gain(stage, stages);
+  plan.error_gain[final] = 1.0;
+  for (std::size_t i = 0; i < final; ++i) {
+    plan.discarded_lsb[i] = i == 0 && preserve_input_precision ? 0 :
+                            allowed_pruning(plan.final_truncation, plan.error_gain[i], stages);
   }
-
-  // Final-output quantization error has no downstream filter.
-  plan.error_gain[final_output_index] = 1.0L;
-
-  // 3. Calculate each internal stage's original pruning allowance.
-  for (std::size_t index = 0; index < final_output_index; ++index) {
-    unsigned discarded_lsb = calculate_discarded_lsb(
-      plan.final_truncation,
-      plan.error_gain[index],
-      stages
-    );
-
-    // Index 0 represents pruning before integrator 1.
-    if (index == 0 && preserve_input_precision) {
-      discarded_lsb = 0;
-    }
-
-    plan.discarded_lsb[index] = discarded_lsb;
+  plan.discarded_lsb[final] = plan.final_truncation;
+  // Earlier stages cannot drop more LSBs than a downstream stage can tolerate.
+  for (std::size_t i = final; i-- > 0;) {
+    plan.discarded_lsb[i] = std::min(plan.discarded_lsb[i], plan.discarded_lsb[i + 1]);
   }
-
-  // 4. The requested output width fixes the final cumulative truncation.
-  plan.discarded_lsb[final_output_index] = plan.final_truncation;
-
-  // 5. Enforce nondecreasing cumulative LSB removal.
-  //
-  // A downstream stage cannot recover discarded LSBs.
-  // Reduce an earlier stage's pruning if a later stage
-  // has a smaller allowable truncation.
-  //
-  // Importantly, never INCREASE a stage beyond its
-  // original error-budget-based pruning allowance.
-  for (std::size_t index = final_output_index; index-- > 0;) {
-    plan.discarded_lsb[index] = std::min(
-      plan.discarded_lsb[index],
-      plan.discarded_lsb[index + 1]
-    );
-  }
-
-  // 6. Derive register widths from the finalized pruning plan.
-  for (std::size_t index = 0; index <= final_output_index; ++index) {
-    plan.stage_width[index] = full_width - plan.discarded_lsb[index];
-  }
-
+  for (std::size_t i = 0; i <= final; ++i) plan.stage_width[i] = full_width - plan.discarded_lsb[i];
   return plan;
 }
 
@@ -385,34 +237,6 @@ WbCicInterpEngine<E>::create(Context<E>& ctx, std::string_view name) {
 }
 
 namespace wbcic_detail {
-
-// FIR-equivalent reference coefficients for $readmemh; the CIC topology does not need a ROM.
-// WbCicCoeffs use signed Q2.30 with convergent rounding, independently of the Q format of the I/O vectors.
-template <typename E>
-void export_fir_taps(Context<E>& ctx, const fs::path& directory, bool interpolate) {
-  using Coeff = sc_dt::sc_fixed<32, 2, sc_dt::SC_RND_CONV, sc_dt::SC_SAT>;
-  if (!ctx.arg.trace) return;
-  const json taps = interpolate ? WbCicInterpFirRef<E>().get_hyperparams()
-                                : WbCicDeciFirRef<E>().get_hyperparams();
-  const std::string stem = interpolate ? "WbCicInterpFirRef.taps" : "WbCicDeciFirRef.taps";
-  const fs::path tap_dir = directory / (interpolate ? "wbcic_interpolate" : "wbcic_decimate");
-  auto mem = OutputFile<E>::open(ctx, tap_dir / (stem + ".mem"));
-  auto json_out = OutputFile<E>::open(ctx, tap_dir / (stem + ".json"));
-  json description = taps;
-  description["rom"] = {{"word_bits", 32}, {"integer_bits", 2}, {"rounding", "SC_RND_CONV"},
-                         {"overflow", "SC_SAT"}, {"encoding", "twos_complement_hex"}};
-  json_out->write_line(description.dump(2));
-  json_out->close(ctx);
-  const double max_value = 2.0 - std::ldexp(1.0, -30);
-  for (const double tap : taps.at("taps").get<std::vector<double>>()) {
-    if (!std::isfinite(tap) || tap < -2.0 || tap > max_value) {
-      throw std::runtime_error(stem + ": coefficient outside signed Q2.30 range");
-    }
-    const Coeff quantized = tap;
-    mem->write_line(syscfx_to_hexword(quantized));
-  }
-  mem->close(ctx);
-}
 
 template <typename E, typename T>
 void write_signal_mem(Context<E>& ctx, const fs::path& case_dir,
@@ -435,8 +259,53 @@ void write_valid_mem(Context<E>& ctx, const fs::path& case_dir,
 }
 
 template <typename E>
-void close_signal_mem(Context<E>& ctx, std::map<std::string, std::unique_ptr<OutputFile<E>>>& files) {
+void close_signal_mem(Context<E>& ctx, 
+  std::map<std::string, std::unique_ptr<OutputFile<E>>>& files) {
   for (auto& [name, out] : files) out->close(ctx);
+}
+
+template <typename E>
+void write_deci_nodes(Context<E>& ctx, const fs::path& dir,
+                      std::map<std::string, std::unique_ptr<OutputFile<E>>>& files,
+                      std::string_view model, const WbCicDeciTrace& t) {
+  write_valid_mem(ctx, dir, files, model, t.output_valid);
+  for (const auto& [name, value] : {std::pair{"shared_integrator", t.shared_integrator},
+                                    {"upper_delay", t.upper_high_delay}, {"upper_integrator", t.upper_integrator}}) {
+    write_signal_mem(ctx, dir, files, model, name, value);
+  }
+  if (!t.output_valid) return;
+  for (const auto& [name, value] : {std::pair{"upper_comb", t.upper_comb}, {"upper_comp", t.upper_comp},
+                                    {"upper_scale", t.upper_scale}, {"lower_delay", t.lower_delay},
+                                    {"lower_x2", t.lower_times_two}, {"branch_sum", t.sum},
+                                    {"post_comb", t.post_comb}, {"post_comp", t.post_comp},
+                                    {"output", t.output}}) {
+    write_signal_mem(ctx, dir, files, model, name, value);
+  }
+}
+
+template <typename E>
+void write_interp_nodes(Context<E>& ctx, const fs::path& dir,
+                        std::map<std::string, std::unique_ptr<OutputFile<E>>>& files,
+                        std::string_view model, const WbCicInterpTrace<E::m>& trace,
+                        std::size_t phase, typename E::Eval_T output) {
+  const auto& low = trace.low;
+  const auto& high = trace.phases[phase];
+  if (phase == 0) {
+    for (const auto& [name, value] : {std::pair{"shared_comb", low.shared_comb},
+                                      {"shared_comp", low.shared_comp}, {"shared_scale", low.shared_scale},
+                                      {"upper_comb", low.upper_comb}, {"upper_comp", low.upper_comp},
+                                      {"upper_scale", low.upper_scale}, {"lower_delay", low.lower_delay},
+                                      {"lower_x2", low.lower_times_two}}) {
+      write_signal_mem(ctx, dir, files, model, name, value);
+    }
+  }
+  for (const auto& [name, value] : {std::pair{"upper_insert", high.upper_insert},
+                                    {"lower_insert", high.lower_insert}, {"upper_integrator", high.upper_integrator},
+                                    {"upper_delay", high.upper_delay}, {"branch_sum", high.branch_sum},
+                                    {"shared_integrator", high.shared_integrator}}) {
+    write_signal_mem(ctx, dir, files, model, name, value);
+  }
+  write_signal_mem(ctx, dir, files, model, "output", output);
 }
 
 // Comparison files have no comments or labels: one two's-complement hex word per valid sample.
@@ -581,21 +450,21 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
   using Engine = WbCicDeciEngine<E>;
   using Fxpt_T = typename E::Fxpt_T;
 
-  // 1. Generate stimulus input vector based on test mode (impulse, constant, multitone, random)[cite: 3].
+  // 1. Generate stimulus input vector based on test mode (impulse, constant, multitone, random).
   const auto samples = make_test_input<E>(mode);
 
   // 2. Instantiate Verification DUTs and Golden References
-  // (a) Fig. 3(b) Multi-rate Algorithmic Engine (double/extended float reference)[cite: 1, 4].
+  // (a) Fig. 3(b) Multi-rate Algorithmic Engine (double/extended float reference).
   auto math_engine = Engine::create(ctx, "wbcic_decimate_math_" + mode);
 
-  // (b) Fig. 3(b) Bit-accurate Fixed-point Hardware Model (SystemC sc_fix/sc_wrap)[cite: 3, 4].
+  // (b) Fig. 3(b) Bit-accurate Fixed-point Hardware Model (SystemC sc_fix/sc_wrap).
   auto fixed_engine = Engine::create(ctx, "wbcic_decimate_fixed_" + mode);
 
   // (c) Mathematical Golden Model: Fully-expanded FIR polyphase equivalent:
-  //     H_fig3b(z) = -z^(-K/2) * H_p(z), operating directly via tap convolution[cite: 3, 4].
-  WbCicDeciFirRef<E> fir;          // Cross-check for floating-point math_engine[cite: 3]
-  WbCicDeciFirRef<E> fixed_fir;    // Cross-check for fixed_engine with quantized input[cite: 3]
-  WbCicDeciFirRef<E> memio_fir;    // Reference model for generating Verilog RTL golden vectors[cite: 3]
+  //     H_fig3b(z) = -z^(-K/2) * H_p(z), operating directly via tap convolution.
+  WbCicDeciFirRef<E> fir;          // Cross-check for floating-point math_engine
+  WbCicDeciFirRef<E> fixed_fir;    // Cross-check for fixed_engine with quantized input
+  WbCicDeciFirRef<E> memio_fir;    // Reference model for generating Verilog RTL golden vectors
   if (const auto taps = load_tap_config(ctx.arg.load_tap_json, false)) {
     math_engine->update_hyperparams(*taps);
     fixed_engine->update_hyperparams(*taps);
@@ -604,7 +473,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
     memio_fir.update_hyperparams(*taps);
   }
 
-  // Configure fixed-point hardware quantization & register pruning rules[cite: 3]
+  // Configure fixed-point hardware quantization & register pruning rules
   WbCicQuantConfig<E> config;
   config.enabled = ctx.arg.fixedpoint_eval;
   if (config.enabled) 
@@ -615,7 +484,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
 
   // 3. Diagnostics: Trace Files (.trace)
   //    Dumps internal sub-nodes (integrators, combs, compensator taps, scaling)
-  //    per cycle for cycle-by-cycle waveform/pipeline debugging[cite: 3].
+  //    per cycle for cycle-by-cycle waveform/pipeline debugging.
   std::unique_ptr<OutputFile<E>> trace;
   std::unique_ptr<OutputFile<E>> fixed_trace;
   std::unique_ptr<OutputFile<E>> decimator_csv;
@@ -640,7 +509,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
   }
 
   // 4. RTL Co-Simulation Exports (.mem)
-  //    Exports hex test vectors for Verilog/SystemVerilog testbench ($readmemh)[cite: 3].
+  //    Exports hex test vectors for Verilog/SystemVerilog testbench ($readmemh).
 
   std::size_t outputs = 0;
   double max_error = 0;
@@ -652,10 +521,10 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
 
     // --- Stall / Backpressure Robustness Check ---
     // Injects an unaccepted sample cycle (sample_fire = false) periodically.
-    // Simulates upstream AXI-Stream valid deassertion or downstream ready backpressure[cite: 3].
+    // Simulates upstream AXI-Stream valid deassertion or downstream ready backpressure.
     if (n % 23 == 7) {
       // Guard condition: Under a pipeline stall, no engine should produce a valid output
-      // or advance internal decimation phases/integrator states[cite: 3, 4].
+      // or advance internal decimation phases/integrator states.
       if (math_engine->step(Eval_T(0.25), false).output_valid || 
           fir.step(Eval_T(0.25), false).output_valid ||
           (config.enabled && fixed_engine->step(Eval_T(0.25), false).output_valid)) {
@@ -671,7 +540,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
     // Output hex stimulus vector for RTL testbenches
     if (ctx.arg.trace) {
       // Quantize once with native IO precision (Fxpt_T) to guarantee that both
-      // the reference FIR and RTL simulator see bit-identical input words[cite: 3].
+      // the reference FIR and RTL simulator see bit-identical input words.
       const Fxpt_T q_sample = sample;
       write_signal_mem(ctx, case_dir, signal_mem, "WbCicDeciMathEngine", "input", q_sample);
       if (config.enabled) {
@@ -680,44 +549,30 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
       mem_expected = memio_fir.step(static_cast<Eval_T>(q_sample.to_double()));
     }
 
-    // Step 5.1: Evaluate Algorithmic Math Engine vs. Pure FIR Reference[cite: 3]
+    // Step 5.1: Evaluate Algorithmic Math Engine vs. Pure FIR Reference
     const auto actual = math_engine->step(sample);
     const auto expected = fir.step(sample);
     if (trace) {
       trace->write_line("call=" + std::to_string(call_index) + " accepted=1 " +
                         format_wbcic_decimator_trace(math_engine->get_last_trace(), "math_engine"));
-      const auto& t = math_engine->get_last_trace();
-      const auto write = [&](std::string_view name, double value) {
-        write_signal_mem(ctx, case_dir, signal_mem, "WbCicDeciMathEngine", name, value);
-      };
-      write_valid_mem(ctx, case_dir, signal_mem, "WbCicDeciMathEngine", actual.output_valid);
-      write("shared_integrator", t.shared_integrator);
-      write("upper_delay", t.upper_high_delay);
-      write("upper_integrator", t.upper_integrator);
-      if (actual.output_valid) {
-        write("upper_comb", t.upper_comb); write("upper_comp", t.upper_comp);
-        write("upper_scale", t.upper_scale); write("lower_delay", t.lower_delay);
-        write("lower_x2", t.lower_times_two); write("branch_sum", t.sum);
-        write("post_comb", t.post_comb); write("post_comp", t.post_comp);
-        write("output", t.output);
-      }
+      write_deci_nodes(ctx, case_dir, signal_mem, "WbCicDeciMathEngine", math_engine->get_last_trace());
     }
     ++call_index;
 
-    // Phase alignment verification: Ensure decimation triggers at the exact same high-rate sample index[cite: 3]
+    // Phase alignment verification: Ensure decimation triggers at the exact same high-rate sample index
     if (actual.output_valid != expected.output_valid ||
         (actual.output_valid && (actual.input_index != expected.input_index ||
                                  actual.output_index != expected.output_index))) {
       throw std::runtime_error(mode + ": math_engine/FIR phase or output-index mismatch at n=" + std::to_string(n));
     }
 
-    // Step 5.2: Evaluate SystemC Fixed-Point Hardware Engine[cite: 3]
+    // Step 5.2: Evaluate SystemC Fixed-Point Hardware Engine
     typename Engine::StepResult fx_result{};
     typename WbCicDeciFirRef<E>::StepResult fx_expected{};
     if (config.enabled) {
       Eval_T q_sample = sample;
 
-      // Apply input ADC quantization if configured[cite: 3]
+      // Apply input ADC quantization if configured
       if (config.quantize_input) {
         const sc_dt::sc_fxval input_value(static_cast<double>(sample));
         const auto quantized = wbcic_detail::quantize_format(
@@ -729,30 +584,17 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
         q_sample = static_cast<Eval_T>(quantized.to_double());
       }
 
-      // Both models step in lockstep with the quantized sample[cite: 3]
+      // Both models step in lockstep with the quantized sample
       fx_expected = fixed_fir.step(q_sample);
       fx_result = fixed_engine->step(sample);
 
       if (fixed_trace) {
         fixed_trace->write_line("call=" + std::to_string(call_index - 1) + " accepted=1 " +
                                 format_wbcic_decimator_trace(fixed_engine->get_last_trace(), "fixed"));
-        const auto& t = fixed_engine->get_last_trace();
-        const auto write = [&](std::string_view name, double value) {
-          write_signal_mem(ctx, case_dir, signal_mem, "WbCicDeciFixedEngine", name, value);
-        };
-        write_valid_mem(ctx, case_dir, signal_mem, "WbCicDeciFixedEngine", fx_result.output_valid);
-        write("shared_integrator", t.shared_integrator); write("upper_delay", t.upper_high_delay);
-        write("upper_integrator", t.upper_integrator);
-        if (fx_result.output_valid) {
-          write("upper_comb", t.upper_comb); write("upper_comp", t.upper_comp);
-          write("upper_scale", t.upper_scale); write("lower_delay", t.lower_delay);
-          write("lower_x2", t.lower_times_two); write("branch_sum", t.sum);
-          write("post_comb", t.post_comb); write("post_comp", t.post_comp);
-          write("output", t.output);
-        }
+        write_deci_nodes(ctx, case_dir, signal_mem, "WbCicDeciFixedEngine", fixed_engine->get_last_trace());
       }
 
-      // Check fixed-point engine pipeline synchronization[cite: 3]
+      // Check fixed-point engine pipeline synchronization
       if (fx_result.output_valid != actual.output_valid || fx_result.output_valid != fx_expected.output_valid ||
           (fx_result.output_valid && fx_result.input_index != fx_expected.input_index)) {
         throw std::runtime_error(mode + ": fixed/FIR output-valid or phase mismatch");
@@ -764,7 +606,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
                          config.enabled ? &fx_result : nullptr);
     }
 
-    // High-rate interim cycles: If not at the M-to-1 decimation boundary, skip error checks[cite: 3, 4]
+    // High-rate interim cycles: If not at the M-to-1 decimation boundary, skip error checks
     if (!actual.output_valid) 
       continue;
 
@@ -773,7 +615,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
     ++outputs;
 
     // (a) Topology Equivalence Error:
-    //     Validates that Fig. 3(b) multirate identities match expanded FIR within FP precision[cite: 1, 3].
+    //     Validates that Fig. 3(b) multirate identities match expanded FIR within FP precision.
     const double error = std::fabs(static_cast<double>(actual.output) - expected.output);
     max_error = std::max(max_error, error);
     if (!std::isfinite(static_cast<double>(error)) || error > 2e-6L) {
@@ -781,7 +623,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
     }
 
     // (b) Fixed-Point Wordlength & Truncation Noise Error:
-    //     Verifies fixed-point quantization noise stays within user threshold (fixedpoint_tol)[cite: 3].
+    //     Verifies fixed-point quantization noise stays within user threshold (fixedpoint_tol).
     if (config.enabled) {
       const double fixed_error = std::fabs(static_cast<double>(fx_result.output) - fx_expected.output);
       max_fixed_error = std::max(max_fixed_error, fixed_error);
@@ -790,7 +632,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
       }
     }
 
-    // (c) Write RTL Golden Output Memory Vector[cite: 3]
+    // (c) Write RTL Golden Output Memory Vector
     if (ctx.arg.trace) {
       if (!mem_expected.output_valid || mem_expected.input_index != expected.input_index) {
         throw std::runtime_error(mode + ": MEM/FIR phase mismatch");
@@ -798,7 +640,7 @@ void run_decimate_case(Context<E>& ctx, const fs::path& directory, const std::st
       write_signal_mem(ctx, case_dir, signal_mem, "WbCicDeciFirRef", "output", mem_expected.output);
     }
 
-    // Verbose console reporting for the first dozen outputs[cite: 3]
+    // Verbose console reporting for the first dozen outputs
     if (ctx.arg.trace && outputs <= 12) {
       Out(ctx) << "[WBCIC " << mode << "] n=" << n << " y=" << actual.output
                << " fir=" << expected.output << " err=" << static_cast<double>(error) << "\n";
@@ -921,19 +763,8 @@ void run_interpolate_case(Context<E>& ctx, const fs::path& directory, const std:
       if (ctx.arg.trace) {
         const auto& low = math_engine->get_last_trace().low;
         const auto& high = math_engine->get_last_trace().phases[phase];
-        const auto write = [&](std::string_view name, double value) {
-          write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpMathEngine", name, value);
-        };
-        if (phase == 0) {
-          write("shared_comb", low.shared_comb); write("shared_comp", low.shared_comp);
-          write("shared_scale", low.shared_scale); write("upper_comb", low.upper_comb);
-          write("upper_comp", low.upper_comp); write("upper_scale", low.upper_scale);
-          write("lower_delay", low.lower_delay); write("lower_x2", low.lower_times_two);
-        }
-        write("upper_insert", high.upper_insert); write("lower_insert", high.lower_insert);
-        write("upper_integrator", high.upper_integrator); write("upper_delay", high.upper_delay);
-        write("branch_sum", high.branch_sum); write("shared_integrator", high.shared_integrator);
-        write("output", actual.outputs[phase]);
+        write_interp_nodes(ctx, case_dir, signal_mem, "WbCicInterpMathEngine",
+                           math_engine->get_last_trace(), phase, actual.outputs[phase]);
         write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpFirRef", "output", mem_expected.outputs[phase]);
         std::ostringstream line;
         line << std::setprecision(std::numeric_limits<double>::max_digits10)
@@ -945,21 +776,8 @@ void run_interpolate_case(Context<E>& ctx, const fs::path& directory, const std:
         if (config.enabled) {
           const auto& fixed_low = fixed_engine->get_last_trace().low;
           const auto& fixed_high = fixed_engine->get_last_trace().phases[phase];
-          const auto write_fixed = [&](std::string_view name, double value) {
-            write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpFixedEngine", name, value);
-          };
-          if (phase == 0) {
-            write_fixed("shared_comb", fixed_low.shared_comb); write_fixed("shared_comp", fixed_low.shared_comp);
-            write_fixed("shared_scale", fixed_low.shared_scale); write_fixed("upper_comb", fixed_low.upper_comb);
-            write_fixed("upper_comp", fixed_low.upper_comp); write_fixed("upper_scale", fixed_low.upper_scale);
-            write_fixed("lower_delay", fixed_low.lower_delay); write_fixed("lower_x2", fixed_low.lower_times_two);
-          }
-          write_fixed("upper_insert", fixed_high.upper_insert); write_fixed("lower_insert", fixed_high.lower_insert);
-          write_fixed("upper_integrator", fixed_high.upper_integrator);
-          write_fixed("upper_delay", fixed_high.upper_delay);
-          write_fixed("branch_sum", fixed_high.branch_sum);
-          write_fixed("shared_integrator", fixed_high.shared_integrator);
-          write_signal_mem(ctx, case_dir, signal_mem, "WbCicInterpFixedEngine", "output", fixed.outputs[phase]);
+          write_interp_nodes(ctx, case_dir, signal_mem, "WbCicInterpFixedEngine",
+                             fixed_engine->get_last_trace(), phase, fixed.outputs[phase]);
           std::ostringstream fixed_line;
           fixed_line << std::setprecision(std::numeric_limits<double>::max_digits10)
                      << "n=" << n << " phase=" << phase << " m=" << fixed_high.output_index
@@ -1059,7 +877,8 @@ bool WbCicInterpEngine<E>::run_testbench(Context<E>& ctx) {
     for (const std::string mode : {"impulse", "constant", "multitone", "random"}) {
       wbcic_detail::run_interpolate_case<E>(ctx, output_dir, mode);
     }
-    Out(ctx) << "[WBCIC-I] PASS all 1:M engine cases; group_delay=" << get_group_delay() << "\n";
+    Out(ctx) << "[WBCIC-I] PASS all 1:M engine cases; group_delay="
+             << WbCicInterpEngine<E>::get_group_delay() << "\n";
     return true;
   } catch (const std::exception& error) {
     Out(ctx) << "[WBCIC-I] FAIL: " << error.what() << "\n";

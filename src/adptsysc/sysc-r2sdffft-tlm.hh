@@ -14,6 +14,7 @@
 #include <adptsysc/sysc-mem-tlm.hh>
 #include <adptsysc/sysc-cmplxmul-tlm.hh>
 #include <adptsysc/sysc-shiftreg-tlm.hh>
+#include <adptsysc/sysc-r2sdffft-common.hh>
 
 namespace adptsysc {
 
@@ -31,7 +32,7 @@ public:
   using CountT  = std::size_t;
   using TwAddrT = std::size_t;
 
-  struct R2SdfCtrlSigs {
+  struct R2SdfCtrlSignals {
     CountT cnt{0};
 
     std::vector<bool> s;
@@ -50,9 +51,9 @@ public:
 
   void reset();
   int stage_to_tw_slot(unsigned p) const;
-  const R2SdfCtrlSigs& step(bool sample_fire);
-  R2SdfCtrlSigs decode_from_count(CountT c) const;
-  R2SdfCtrlSigs compute_outputs(CountT c, bool sample_fire) const;
+  const R2SdfCtrlSignals& step(bool sample_fire);
+  R2SdfCtrlSignals decode_from_count(CountT c) const;
+  R2SdfCtrlSignals compute_outputs(CountT c, bool sample_fire) const;
 
   void update_hyperparams(const json& params) override;
   json get_hyperparams() const override;
@@ -63,7 +64,7 @@ public:
 
 private:
   CountT cnt_cur{0};
-  R2SdfCtrlSigs sigs_cur{};
+  R2SdfCtrlSignals sigs_cur{};
   FFTFlowMode flow_mode{FFTFlowMode::DIT};
 
   std::size_t fft_size{0};
@@ -77,6 +78,8 @@ class R2SdfStageTLM : public sc_core::sc_module {
 public:
   using T   = typename E::Eval_T;
   using CxT = std::complex<T>;
+  using Value = sc_dt::sc_fxval;
+  using WorkCx = ComplexPlain<Value>;
 
   tlm_utils::simple_initiator_socket<R2SdfStageTLM> cmul_init_socket{"cmul_init_socket"};
   tlm_utils::simple_initiator_socket<R2SdfStageTLM> shiftreg_init_socket{"shiftreg_init_socket"};
@@ -103,11 +106,14 @@ public:
                 bool use_ctrl);
 
   void set_ctrl(std::shared_ptr<R2SdfCtrlTLM<E>> ctrl);
+  void set_use_ctrl(bool enabled) { use_ctrl = enabled; }
   void allocate_state(Context<E>& ctx);
   void reset_state();
   void process_block(const std::vector<CxT>& in,
                      std::vector<CxT>& out,
                      bool inverse);
+  void process_fixed_block(const std::vector<WorkCx>& in, std::vector<WorkCx>& out,
+                           bool inverse, bool distributed, FFTFixedArithmetic<E>& arithmetic);
 
   static ComplexPlain<T> to_plain(const CxT& z);
   std::size_t get_nstages() const;
@@ -120,6 +126,8 @@ public:
   ComplexPlain<T> shiftreg_step_tlm(const ComplexPlain<T>& in);
   void shiftreg_clear_tlm();
   ComplexPlain<T> cmul_mul_tlm(const ComplexPlain<T>& a, const ComplexPlain<T>& b);
+  WorkCx shiftreg_step_fixed(const WorkCx& in);
+  WorkCx cmul_mul_fixed(const WorkCx& a, const WorkCx& b);
 
 private:
   std::size_t fft_size = 0;
@@ -128,8 +136,8 @@ private:
   SyscMemory<E>* twiddle_mem = nullptr;
   std::shared_ptr<R2SdfCtrlTLM<E>> ctrl;
   std::shared_ptr<OutputFile<E>> tracefile;
-  std::unique_ptr<ComplexShiftRegisterTLM<T>> shiftreg;
-  std::unique_ptr<ComplexMultiplierTLM<T>> cmul;
+  std::unique_ptr<ComplexShiftRegisterTLM<Value>> shiftreg;
+  std::unique_ptr<ComplexMultiplierTLM<Value>> cmul;
   bool is_init = false;
   bool use_ctrl = false;
 };
@@ -171,6 +179,12 @@ public:
 
   void update_hyperparams(const json& params) override;
   json get_hyperparams() const override;
+  json get_wordlength_report() const { 
+    return arithmetic.report(); 
+  }
+  json plan_wordlength(double input_component_bound, bool inverse = false) const {
+    return arithmetic.plan(input_component_bound, flow_mode, inverse, scale_each_stage);
+  }
 
   json serialize(Context<E>&) const;
   void deserialize(Context<E>&, const json& data);
@@ -201,6 +215,8 @@ private:
   FFTFlowMode flow_mode = FFTFlowMode::DIT;
   FFTDirection fft_dir = FFTDirection::FFT;
   bool scale_each_stage = false;
+  bool fixedpoint_eval = false;
+  mutable FFTFixedArithmetic<E> arithmetic;
   std::unique_ptr<SyscMemory<E>> twiddle_mem;
   std::shared_ptr<R2SdfCtrlTLM<E>> ctrl;
   std::vector<std::unique_ptr<R2SdfStageTLM<E>>> r2sdfstgs;

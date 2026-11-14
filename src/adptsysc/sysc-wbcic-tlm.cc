@@ -17,6 +17,7 @@ class WbCicTlmBench : public sc_core::sc_module {
   using Model = std::conditional_t<Interpolate, WbCicInterpMathEngine<E>, WbCicDeciMathEngine<E>>;
 
 public:
+
   tlm_utils::simple_initiator_socket<WbCicTlmBench> source{"source"};
   tlm_utils::simple_target_socket<WbCicTlmBench> sink{"sink"};
   Dut dut{"dut"};
@@ -26,7 +27,7 @@ public:
   WbCicTlmBench(sc_core::sc_module_name name, Context<E>& ctx)
       : sc_core::sc_module(name), ctx(ctx) {
     source.bind(dut.input);
-    dut.output_socket().bind(sink);
+    dut.get_output_socket().bind(sink);
     sink.register_b_transport(this, &WbCicTlmBench::receive);
     SC_THREAD(run);
   }
@@ -53,7 +54,7 @@ private:
     reference.reset();
     observed.clear();
     std::vector<double> expected;
-    const auto input = wbcic_test_detail::samples(mode, Interpolate ? 32 : 256);
+    const auto input = wbcic_detail::get_samples(mode, Interpolate ? 32 : 256);
     for (std::size_t n = 0; n < input.size(); ++n) {
       if constexpr (Interpolate) {
         const auto result = reference.step(static_cast<typename E::Eval_T>(input[n]));
@@ -70,10 +71,10 @@ private:
       if (n % 23 == 4) wait(sc_core::sc_time(1, sc_core::SC_NS));
     }
     for (std::size_t n = 0; n < expected.size(); ++n) {
-      wbcic_test_detail::close_enough(observed[n], expected[n], mode + " output " + std::to_string(n));
+      wbcic_detail::close_enough(observed[n], expected[n], mode + " output " + std::to_string(n));
     }
     const auto root = ctx.arg.output.empty() ? fs::path("wbcic_testvectors") : fs::path(ctx.arg.output);
-    wbcic_test_detail::export_case(ctx, root, std::string(Interpolate ? "interpolate_" : "decimate_") + mode,
+    wbcic_detail::export_case(ctx, root, std::string(Interpolate ? "interpolate_" : "decimate_") + mode,
                                    Interpolate ? "WbCicInterpolatorTLM" : "WbCicDecimatorTLM", observed, expected);
     Out(ctx) << "[WBCIC-TLM] PASS " << (Interpolate ? "1:M " : "M:1 ") << mode
              << " outputs=" << observed.size() << "\n";
@@ -93,10 +94,13 @@ private:
 template <typename E, bool Interpolate>
 bool run_tlm_testbench(Context<E>& ctx) {
   try {
-    if (ctx.arg.fixedpoint_eval) throw std::invalid_argument("WBCIC TLM is a floating-point timing model");
+    if (ctx.arg.fixedpoint_eval) 
+      throw std::invalid_argument("WBCIC TLM is a floating-point timing model");
     WbCicTlmBench<E, Interpolate> bench("wbcic_tlm_bench", ctx);
-    const auto params = wbcic_test_detail::load_tap_hyperparams(ctx, Interpolate);
+    const auto params = wbcic_detail::load_tap_hyperparams(ctx, Interpolate);
     bench.configure(params ? *params : bench.dut.get_hyperparams());
+    const auto root = ctx.arg.output.empty() ? fs::path("wbcic_testvectors") : fs::path(ctx.arg.output);
+    wbcic_detail::export_fir_taps(ctx, root, Interpolate);
     sc_core::sc_start();
     if (!bench.passed) throw std::runtime_error(bench.error);
     return true;

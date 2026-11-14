@@ -172,7 +172,7 @@ struct OverlapSaveFdafCycleArch {
   static constexpr unsigned memory_latency = 1;
 
   static constexpr float mu_default = 0.01f;
-  static constexpr float alpha_default = 0.9f;
+  static constexpr float alpha = 0.9f;
   static constexpr float eps_default = 1e-8f;
   static constexpr bool use_power_norm = true;
 };
@@ -192,7 +192,7 @@ struct OverlapSaveFdafTLMArch {
 
   // Algorithm params
   static constexpr float mu_default    = 0.01f;
-  static constexpr float alpha_default = 0.9f;
+  static constexpr float alpha = 0.9f;
   static constexpr float eps_default   = 1e-8f;
 };
 */
@@ -231,7 +231,7 @@ struct WbCicParams {
   static constexpr int internal_frac_bits = input_frac_bits + 2 * scale_shift;
   // Finite-horizon simulation budget, NOT an RTL minimum or unlimited-stream guarantee.
   static constexpr unsigned planning_register_bits = 192;
-  static constexpr double fs_in_default = 91.392e6;
+  static constexpr double fs_in = 91.392e6;
 };
 
 template <typename E> class WbCicDecimatorTLM;
@@ -298,13 +298,82 @@ struct WbCicInterpArch : WbCicParams<16, 12, 16, 4, 0> {
   static constexpr bool debug = true;
   static constexpr bool is_interp = true;
   static constexpr bool is_decim = false;
-  static constexpr double fs_in_default = 5.712e6;
-  static constexpr double fs_out_default = fs_in_default * static_cast<double>(m);
+  static constexpr double fs_in = 5.712e6;
+  static constexpr double fs_out = fs_in * static_cast<double>(m);
   using Eval_T = double;
   using Fxpt_T = sc_dt::sc_fixed<fx_word_bits, fx_integer_bits, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
   using Impl_T = WbCicInterpEngine<WbCicInterpArch>;
 };
 
+
+// SRRC time scale (Rho) and interface interpolation factor (L) are independent.
+// The default is a 20-chip pulse with both endpoints stored: 20*15+1 taps.
+template <int InputW = 8, int CoeffW = 11, std::size_t Rho = 15,
+          std::size_t L = Rho, std::size_t Ntaps = 20 * Rho + 1>
+struct PulseShapeSrrcParams {
+  static_assert(InputW >= 1 && InputW <= 32);
+  static_assert(CoeffW >= 2 && CoeffW <= 31 && InputW + CoeffW <= 63);
+  static_assert(Rho > 0 && L > 0 && Ntaps >= 2);
+  static constexpr std::size_t rho = Rho;
+  static constexpr std::size_t inter_factor = L;
+  static constexpr std::size_t ntaps = Ntaps;
+  static constexpr double alpha_default = 0.2;
+  static constexpr double fs_out_default = 61.2e6;
+  static constexpr double fs_in_default = fs_out_default / static_cast<double>(L);
+  static constexpr double chip_rate_default = fs_out_default / static_cast<double>(Rho);
+  static constexpr double center_default = (static_cast<double>(Ntaps) - 1.0) / 2.0;
+  static constexpr int input_word_bits = InputW;
+  static constexpr int input_integer_bits = InputW;
+  static constexpr int input_frac_bits = 0;
+  static constexpr int coeff_word_bits = CoeffW;
+  static constexpr int accum_word_bits = 0;  // 0: exact signed-input bounds.
+  static constexpr int output_word_bits = 0;       // 0: follow accumulator width.
+  static constexpr int output_shift = 0;
+  static constexpr unsigned output_latency = 1;   // Alignment metadata for a future cycle wrapper.
+  static constexpr bool saturate_output = true;
+  static constexpr int fx_word_bits = input_word_bits;
+  static constexpr int fx_integer_bits = input_integer_bits;
+  static constexpr int fx_frac_bits = input_frac_bits;
+  static constexpr bool fx_signed = true;
+  static constexpr bool is_interp = L > 1;
+  static constexpr bool is_decim = false;
+  using Eval_T = double;
+  // IO formats are compile-time types; the golden engine uses runtime sc_fix
+  // formats when JSON changes widths. All codes keep zero fractional bits.
+  using Input_T = sc_dt::sc_fixed<InputW, InputW, sc_dt::SC_TRN, sc_dt::SC_WRAP>;
+  using Coeff_T = sc_dt::sc_fixed<CoeffW, CoeffW, sc_dt::SC_RND_INF, sc_dt::SC_SAT>;
+  using Fxpt_T = Input_T;
+};
+
+template <typename E> class PulseShapingSrrcModel;
+template <typename E> class PulseShapingSrrcFixedModel;
+template <typename E> class PulseShapingSrrcCycle;
+template <typename E> class PulseShapingSrrcTLM;
+
+struct PulseShapeSrrcSharedArch : PulseShapeSrrcParams<> {
+  static constexpr std::string_view name = "pulse_shaping_srrc_model";
+  static constexpr bool debug = true;
+  using Impl_T = PulseShapingSrrcModel<PulseShapeSrrcSharedArch>;
+};
+
+struct PulseShapeSrrcFixedArch : PulseShapeSrrcParams<> {
+  static constexpr std::string_view name = "pulse_shaping_srrc_fixed_model";
+  static constexpr bool debug = true;
+  using Impl_T = PulseShapingSrrcFixedModel<PulseShapeSrrcFixedArch>;
+};
+
+// Forward architecture definitions only; cycle/TLM modules are implemented later.
+struct PulseShapeSrrcCycleArch : PulseShapeSrrcParams<> {
+  static constexpr std::string_view name = "pulse_shaping_srrc_cycle";
+  static constexpr bool debug = true;
+  using Impl_T = PulseShapingSrrcCycle<PulseShapeSrrcCycleArch>;
+};
+
+struct PulseShapeSrrcTLMArch : PulseShapeSrrcParams<> {
+  static constexpr std::string_view name = "pulse_shaping_srrc_tlm";
+  static constexpr bool debug = true;
+  using Impl_T = PulseShapingSrrcTLM<PulseShapeSrrcTLMArch>;
+};
 
 template <typename E> concept support_rdwr_delay   = requires { E::support_rdwr_delay; };
 template <typename E> concept have_impltype        = requires { typename E::Impl_T; };

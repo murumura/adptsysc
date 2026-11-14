@@ -16,3 +16,6 @@
 #define HAVE_WidebandCicInterpolatorTLMArch 1
 #define HAVE_WidebandCicDecimatorCycleArch 1
 #define HAVE_WidebandCicInterpolatorCycleArch 1
+
+#define HAVE_PulseShapeSrrcSharedArch 1
+#define HAVE_PulseShapeSrrcFixedArch 1

@@ -272,8 +272,7 @@ archsyscfx_from_word(const std::string& s, int base) {
   static_assert(E::fx_word_bits <= 64, "archsyscfx_from_word currently supports width <= 64");
   static_assert(E::fx_integer_bits >= 0, "fixed-point integer width must be non-negative");
   static_assert(E::fx_frac_bits >= 0, "fixed-point fractional width must be non-negative");
-  static_assert(E::fx_frac_bits == E::fx_word_bits - E::fx_integer_bits,
-                "fx_frac_bits must equal fx_word_bits - fx_integer_bits");
+  static_assert(E::fx_frac_bits == E::fx_word_bits - E::fx_integer_bits, "fx_frac_bits must equal fx_word_bits - fx_integer_bits");
 
   if (base != 2 && base != 16) {
     throw std::invalid_argument(
@@ -288,8 +287,7 @@ archsyscfx_from_word(const std::string& s, int base) {
     const std::int64_t q = signext_u64(raw, E::fx_word_bits);
     scaled = static_cast<double>(q);
   } else {
-    const std::uint64_t mask = E::fx_word_bits >= 64
-      ? ~std::uint64_t{0} : ((std::uint64_t{1} << E::fx_word_bits) - 1);
+    const std::uint64_t mask = E::fx_word_bits >= 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << E::fx_word_bits) - 1);
     scaled = static_cast<double>(raw & mask);
   }
 
@@ -336,9 +334,7 @@ T scalar_from_archsyscfx(const T& x) {
 template <typename E, typename T>
 std::complex<T>
 cmplx_from_archsyscfx(const std::complex<T>& z) {
-  return std::complex<T>(
-    scalar_from_archsyscfx<E, T>(z.real()),
-    scalar_from_archsyscfx<E, T>(z.imag()));
+  return std::complex<T>(scalar_from_archsyscfx<E, T>(z.real()), scalar_from_archsyscfx<E, T>(z.imag()));
 }
 
 template <typename E, typename T>

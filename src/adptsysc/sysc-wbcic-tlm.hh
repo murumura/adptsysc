@@ -237,7 +237,7 @@ public:
     post_comp.output.bind(post_scale.input);
   }
 
-  auto& output_socket() { return post_scale.output; }
+  auto& get_output_socket() { return post_scale.output; }
   static bool run_testbench(Context<E>& ctx);
 
   json get_hyperparams() const override {
@@ -253,9 +253,20 @@ public:
 
   void reset() {
     accepted = 0;
-    shared_integrator.reset(); upper_delay.reset(); upper_integrator.reset(); upper_down.reset();
-    upper_comb.reset(); upper_comp.reset(); upper_scale.reset(); lower_down.reset();
-    lower_delay.reset(); lower_x2.reset(); join.reset(); post_comb.reset(); post_comp.reset(); post_scale.reset();
+    shared_integrator.reset(); 
+    upper_delay.reset(); 
+    upper_integrator.reset(); 
+    upper_down.reset();
+    upper_comb.reset(); 
+    upper_comp.reset(); 
+    upper_scale.reset(); 
+    lower_down.reset();
+    lower_delay.reset(); 
+    lower_x2.reset(); 
+    join.reset(); 
+    post_comb.reset(); 
+    post_comp.reset(); 
+    post_scale.reset();
   }
 
 private:
@@ -327,7 +338,10 @@ public:
     shared_integrator.output.bind(output_gain.input);
   }
 
-  auto& output_socket() { return output_gain.output; }
+  auto& get_output_socket() { 
+    return output_gain.output; 
+  }
+
   static bool run_testbench(Context<E>& ctx);
 
   json get_hyperparams() const override {
@@ -336,7 +350,8 @@ public:
   }
 
   void update_hyperparams(const json& params) override {
-    if (accepted) throw std::logic_error("Reset WBCIC TLM before changing hyperparameters");
+    if (accepted) 
+      throw std::logic_error("Reset WBCIC TLM before changing hyperparameters");
     wbcic_detail::validate_topology_taps<E>(params, true);
     reset();
   }

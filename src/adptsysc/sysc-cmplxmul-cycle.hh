@@ -3,6 +3,7 @@
 #include <systemc>
 
 #include <adptsysc/design-lib.hh>
+#include <adptsysc/sysc-cmplxmul-common.hh>
 
 #include <algorithm>
 #include <cstddef>
@@ -42,13 +43,11 @@ public:
                              const ComplexPlain<T>& b,
                              bool conj_a = false,
                              bool conj_b = false) {
-    const T ai = conj_a ? T(-a.im) : a.im;
-    const T bi = conj_b ? T(-b.im) : b.im;
-
-    ComplexPlain<T> y{};
-    y.re = T(a.re * b.re - ai * bi);
-    y.im = T(a.re * bi + ai * b.re);
-    return y;
+    using V = sc_dt::sc_fxval;
+    const ComplexPlain<V> aw{V(a.re), conj_a ? V(-V(a.im)) : V(a.im)};
+    const ComplexPlain<V> bw{V(b.re), conj_b ? V(-V(b.im)) : V(b.im)};
+    const auto y = complex_multiply_plain(aw, bw);
+    return {T(y.re), T(y.im)};
   }
 
 private:
@@ -72,6 +71,7 @@ private:
     wait();
 
     while (true) {
+      const bool accept = in_valid.read() && in_ready.read();
       const bool consume = valid && out_ready.read();
       if (consume) {
         valid = false;
@@ -91,7 +91,7 @@ private:
       const bool ready = !busy && !valid;
       in_ready.write(ready);
 
-      if (ready && in_valid.read()) {
+      if (accept) {
         const ComplexPlain<T> a{a_re.read(), a_im.read()};
         const ComplexPlain<T> b{b_re.read(), b_im.read()};
         pending = mul(a, b, conj_a.read(), conj_b.read());

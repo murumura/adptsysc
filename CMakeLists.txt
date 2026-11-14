@@ -29,6 +29,7 @@ option(ADPT_DBUG "Enable debugging mode" OFF)
 option(ADPT_VERBOSE "Display build information" ON)
 option(ADPT_TEST_DSPLIB "Enable DSP library tests" OFF)
 option(ADPT_TEST_UTILS "Enable utility tests" OFF)
+option(ADPT_ADAPTIVE_ONLY "Build only the adaptive-filter library and tests" OFF)
 option(ADPT_USE_SYSTEMC_AMS "Enable SystemC AMS support" OFF)
 option(ADPT_USE_ASAN "Enable AddressSanitizer" OFF)
 option(ADPT_USE_TSAN "Enable ThreadSanitizer" OFF)
@@ -58,6 +59,7 @@ message(STATUS "--[ADPT-INFO] Unit tests only     : ${ADPT_TESTONLY}")
 message(STATUS "--[ADPT-INFO] Unit tests          : ${ADPT_TEST}")
 message(STATUS "--[ADPT-INFO] DSP library tests   : ${ADPT_TEST_DSPLIB}")
 message(STATUS "--[ADPT-INFO] Utility tests       : ${ADPT_TEST_UTILS}")
+message(STATUS "--[ADPT-INFO] Adaptive tests only : ${ADPT_ADAPTIVE_ONLY}")
 message(STATUS "--[ADPT-INFO] SystemC AMS         : ${ADPT_USE_SYSTEMC_AMS}")
 message(STATUS "--[ADPT-INFO] Verbose output      : ${ADPT_VERBOSE}")
 message(STATUS "--[ADPT-INFO] AddressSanitizer    : ${ADPT_USE_ASAN}")
@@ -84,44 +86,13 @@ endif()
 # ============================================================================================
 # Dependencies: nlohmann/json, Eigen, GoogleTest
 # ============================================================================================
-include(FetchContent)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AdaptiveFilters.cmake")
 
-# Shared runtime headers require nlohmann/json in every architecture.
-find_package(nlohmann_json CONFIG QUIET)
-if(NOT nlohmann_json_FOUND)
-  FetchContent_Declare(json GIT_REPOSITORY https://github.com/nlohmann/json GIT_TAG v3.12.0)
-  FetchContent_MakeAvailable(json)
-endif()
-if(NOT TARGET nlohmann_json::nlohmann_json)
-  message(FATAL_ERROR "nlohmann/json is required; install it or allow FetchContent to populate json")
-endif()
-
-find_package(Eigen3 CONFIG QUIET)
-if(Eigen3_FOUND)
-  get_target_property(eigen_SOURCE_DIR Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
-else()
-  FetchContent_Declare(
-    Eigen
-    GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
-    GIT_TAG master
-    GIT_SHALLOW TRUE
-    GIT_PROGRESS TRUE
-    EXCLUDE_FROM_ALL
-  )
-  set(EIGEN_BUILD_DOC OFF CACHE BOOL "" FORCE)
-  set(EIGEN_BUILD_PKGCONFIG OFF CACHE BOOL "" FORCE)
-  FetchContent_MakeAvailable(Eigen)
-endif()
-
-message(STATUS "--[ADPT-INFO] Eigen source dir: ${eigen_SOURCE_DIR}")
-
-if(ADPT_TEST)
-  FetchContent_Declare(
-    googletest
-    GIT_REPOSITORY https://github.com/google/googletest.git
-    GIT_TAG v1.14.0
-  )
-  FetchContent_MakeAvailable(googletest)
+if(ADPT_ADAPTIVE_ONLY)
+  enable_testing()
+  adpt_add_adaptive_tests()
+  return()
 endif()
 
 # ============================================================================================
@@ -196,6 +167,8 @@ set(ADPT_TARGETS
   WidebandCicInterpolatorTLMArch
   WidebandCicDecimatorCycleArch
   WidebandCicInterpolatorCycleArch
+  PulseShapeSrrcSharedArch
+  PulseShapeSrrcFixedArch
 )
 
 list(GET ADPT_TARGETS 0 ADPT_FIRST_TARGET)
@@ -221,9 +194,10 @@ set(ADPT_DSP_SOURCES
   src/adptsysc/fir-design.cc
   src/adptsysc/iir-design.cc
   src/adptsysc/design-lib.hh
-  src/adptsysc/adpt-optimizer.hh
+  src/adptsysc/sysc-cmplxmul-common.hh
+  src/adptsysc/sysc-r2sdffft-common.hh
+  ${ADPT_ADAPTIVE_HEADERS}
   src/adptsysc/adpt-optimizer.cc
-  src/adptsysc/adpt-filter.hh
 )
 
 set(ADPT_SOURCES
@@ -245,6 +219,8 @@ set(ADPT_SOURCES
   src/adptsysc/sysc-wbcic-tlm.hh
   src/adptsysc/sysc-wbcic-cycle.hh
   src/adptsysc/sysc-wbcic-test-utils.hh
+  src/adptsysc/sysc-psSrrc-engine.hh
+  src/adptsysc/sysc-psSrrc-testbench.hh
 
 )
 
@@ -264,7 +240,7 @@ if(ADPT_TEST_DSPLIB)
     src/adptsysc/iirdesign-test.cc
     src/adptsysc/firdesign-test.cc
     src/adptsysc/design-lib-test.cc
-    src/adptsysc/adpt-filter-test.cc
+    ${ADPT_ADAPTIVE_TEST_SOURCES}
   )
 endif()
 
@@ -385,6 +361,13 @@ if(NOT ADPT_TESTONLY)
     FEATURE_DEFINE ADPT_ENABLE_FDAF_CYCLE
   )
 
+  # Shared SRRC helpers and both static testbench entry points are compiled once.
+  adpt_register_template_source(
+    src/adptsysc/sysc-psSrrc-engine.cc
+    TARGETS PulseShapeSrrcSharedArch
+    FEATURE_DEFINE ADPT_ENABLE_SRRC_ENGINE
+  )
+
   # One compiled translation unit owns the shared WBCIC functions. It explicitly instantiates
   # both engine architectures; compiling it once per architecture would duplicate those symbols.
   adpt_register_template_source(
@@ -461,8 +444,7 @@ target_include_directories(
     "${CMAKE_SOURCE_DIR}/src"
 )
 
-target_include_directories(adptsysc_lib SYSTEM PUBLIC "${eigen_SOURCE_DIR}")
-target_sources(adptsysc_lib PUBLIC ${ADPT_DSP_SOURCES})
+target_sources(adptsysc_lib PRIVATE ${ADPT_DSP_SOURCES})
 
 if(NOT ADPT_TESTONLY)
   target_sources(
@@ -501,7 +483,7 @@ target_compile_features(
 
 # PUBLIC propagates the include directory to generated architecture units
 # (including adptsysc-main.cc.WbCicDeciArch.cc) and to the executable.
-target_link_libraries(adptsysc_lib PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(adptsysc_lib PUBLIC Eigen3::Eigen nlohmann_json::nlohmann_json)
 
 if(NOT ADPT_TESTONLY)
   target_link_libraries(

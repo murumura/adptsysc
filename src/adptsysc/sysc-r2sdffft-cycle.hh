@@ -6,6 +6,7 @@
 #include <adptsysc/design-lib.hh>
 #include <adptsysc/object.hh>
 #include <adptsysc/sysc-cmplxmul-cycle.hh>
+#include <adptsysc/sysc-r2sdffft-common.hh>
 
 #include <cstddef>
 #include <memory>
@@ -56,7 +57,7 @@ private:
 template <typename E>
 class R2SdfStageCycle : public sc_core::sc_module {
 public:
-  using T = typename E::Fxpt_T;
+  using T = sc_dt::sc_fxval;
 
   sc_core::sc_in<bool> clk{"clk"};
   sc_core::sc_in<bool> reset{"reset"};
@@ -83,9 +84,13 @@ public:
   sc_core::sc_out<T> y1_im{"y1_im"};
 
 
-  explicit R2SdfStageCycle(sc_core::sc_module_name name);
+  explicit R2SdfStageCycle(sc_core::sc_module_name name, FFTFixedArithmetic<E>* arithmetic = nullptr);
+  void set_stage(unsigned p) { stage_index = p; }
 
 private:
+  FFTFixedArithmetic<E> local_arithmetic{E::fft_size};
+  FFTFixedArithmetic<E>* arithmetic;
+  unsigned stage_index = 0;
   struct Pair {
     T y0_re{};
     T y0_im{};
@@ -94,16 +99,16 @@ private:
   };
 
   static constexpr unsigned base_latency();
-  static Pair butterfly(const T& ar,
-                        const T& ai,
-                        const T& br,
-                        const T& bi,
-                        const T& wr,
-                        const T& wi,
-                        bool use_twiddle,
-                        bool dit_mode,
-                        bool inverse,
-                        bool scale_half);
+  Pair butterfly(const T& ar,
+                 const T& ai,
+                 const T& br,
+                 const T& bi,
+                 const T& wr,
+                 const T& wi,
+                 bool use_twiddle,
+                 bool dit_mode,
+                 bool inverse,
+                 bool scale_half);
   void run();
 };
 
@@ -117,6 +122,8 @@ public:
   // std::complex<T> is only fully portable for the standard floating types in
   // C++20; ComplexPlain<T> also maps more directly to RTL re/im signals.
   using CxT = ComplexPlain<T>;
+  using Value = sc_dt::sc_fxval;
+  using WorkCx = ComplexPlain<Value>;
 
   sc_core::sc_in<bool> clk{"clk"};
   sc_core::sc_in<bool> reset{"reset"};
@@ -153,6 +160,10 @@ public:
 
   void update_hyperparams(const json& params) override;
   json get_hyperparams() const override;
+  json get_wordlength_report() const { return arithmetic.report(); }
+  json plan_wordlength(double input_component_bound, bool inverse = false) const {
+    return arithmetic.plan(input_component_bound, flow_mode, inverse, scale_each_stage);
+  }
   void trace_waveform(sc_core::sc_trace_file* waveform) const;
 
 private:
@@ -171,9 +182,10 @@ private:
   unsigned nstages = 0;
   FFTFlowMode flow_mode = FFTFlowMode::DIT;
   bool scale_each_stage = false;
+  FFTFixedArithmetic<E> arithmetic;
 
-  std::vector<CxT> data;
-  std::vector<CxT> twiddle;
+  std::vector<WorkCx> data;
+  std::vector<WorkCx> twiddle;
 
   std::size_t input_idx = 0;
   std::size_t output_idx = 0;
@@ -186,22 +198,22 @@ private:
   std::unique_ptr<R2SdfStageCycle<E>> stage_core;
   sc_core::sc_signal<bool> stg_in_valid{"stg_in_valid"};
   sc_core::sc_signal<bool> stg_in_ready{"stg_in_ready"};
-  sc_core::sc_signal<T> stg_a_re{"stg_a_re"};
-  sc_core::sc_signal<T> stg_a_im{"stg_a_im"};
-  sc_core::sc_signal<T> stg_b_re{"stg_b_re"};
-  sc_core::sc_signal<T> stg_b_im{"stg_b_im"};
-  sc_core::sc_signal<T> stg_tw_re{"stg_tw_re"};
-  sc_core::sc_signal<T> stg_tw_im{"stg_tw_im"};
+  sc_core::sc_signal<Value> stg_a_re{"stg_a_re"};
+  sc_core::sc_signal<Value> stg_a_im{"stg_a_im"};
+  sc_core::sc_signal<Value> stg_b_re{"stg_b_re"};
+  sc_core::sc_signal<Value> stg_b_im{"stg_b_im"};
+  sc_core::sc_signal<Value> stg_tw_re{"stg_tw_re"};
+  sc_core::sc_signal<Value> stg_tw_im{"stg_tw_im"};
   sc_core::sc_signal<bool> stg_use_twiddle{"stg_use_twiddle"};
   sc_core::sc_signal<bool> stg_dit_mode{"stg_dit_mode"};
   sc_core::sc_signal<bool> stg_inverse{"stg_inverse"};
   sc_core::sc_signal<bool> stg_scale_half{"stg_scale_half"};
   sc_core::sc_signal<bool> stg_out_valid{"stg_out_valid"};
   sc_core::sc_signal<bool> stg_out_ready{"stg_out_ready"};
-  sc_core::sc_signal<T> stg_y0_re{"stg_y0_re"};
-  sc_core::sc_signal<T> stg_y0_im{"stg_y0_im"};
-  sc_core::sc_signal<T> stg_y1_re{"stg_y1_re"};
-  sc_core::sc_signal<T> stg_y1_im{"stg_y1_im"};
+  sc_core::sc_signal<Value> stg_y0_re{"stg_y0_re"};
+  sc_core::sc_signal<Value> stg_y0_im{"stg_y0_im"};
+  sc_core::sc_signal<Value> stg_y1_re{"stg_y1_re"};
+  sc_core::sc_signal<Value> stg_y1_im{"stg_y1_im"};
 
   State state = State::COLLECT;
 
@@ -215,6 +227,7 @@ private:
   bool stage_has_twiddle() const;
   void advance_butterfly();
   void drive_stage_request();
+  void drive_output();
   void run();
 };
 
