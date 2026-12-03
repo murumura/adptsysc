@@ -11,19 +11,13 @@ namespace adptsysc {
 using E = ADPT_TARGET;
 
 template <typename E>
-std::unique_ptr<SyscMemoryCycle<E>>
-SyscMemoryCycle<E>::create(Context<E>& ctx,
-                           sc_core::sc_module_name name,
-                           std::size_t depth,
-                           const T* initptr) {
+std::unique_ptr<SyscMemoryCycle<E>> SyscMemoryCycle<E>::create(Context<E> &ctx, sc_core::sc_module_name name,
+                                                               std::size_t depth, const T *initptr) {
   return std::make_unique<SyscMemoryCycle<E>>(name, ctx, depth, initptr);
 }
 
 template <typename E>
-SyscMemoryCycle<E>::SyscMemoryCycle(sc_core::sc_module_name name,
-                                    Context<E>& ctx,
-                                    std::size_t depth,
-                                    const T* initptr)
+SyscMemoryCycle<E>::SyscMemoryCycle(sc_core::sc_module_name name, Context<E> &ctx, std::size_t depth, const T *initptr)
     : sc_core::sc_module(name), mem(depth, T(0)) {
   if (depth == 0) {
     SC_REPORT_FATAL(this->name(), "memory depth must be > 0");
@@ -80,8 +74,7 @@ void SyscMemoryCycle<E>::run() {
       ready.write(true);
 
       if (req.read()) {
-        const std::size_t a =
-            static_cast<std::size_t>(addr.read().to_uint64());
+        const std::size_t a = static_cast<std::size_t>(addr.read().to_uint64());
 
         if (a >= mem.size()) {
           SC_REPORT_ERROR(this->name(), "address out of range");
@@ -119,14 +112,13 @@ public:
 
   bool pass = true;
 
-  explicit SyscMemoryCycleTB(sc_core::sc_module_name name, Context<E>& ctx)
-      : sc_core::sc_module(name), ctx(ctx) {
+  explicit SyscMemoryCycleTB(sc_core::sc_module_name name, Context<E> &ctx) : sc_core::sc_module(name), ctx(ctx) {
     SC_THREAD(run);
     sensitive << clk.pos();
   }
 
 private:
-  Context<E>& ctx;
+  Context<E> &ctx;
 
   void wait_until_ready() {
     while (!ready.read()) {
@@ -134,7 +126,7 @@ private:
     }
   }
 
-  void write_word(std::size_t index, const T& value) {
+  void write_word(std::size_t index, const T &value) {
     wait_until_ready();
 
     addr.write(static_cast<unsigned long long>(index));
@@ -180,7 +172,7 @@ private:
     return rdata.read();
   }
 
-  void check_word(std::size_t index, const T& expected) {
+  void check_word(std::size_t index, const T &expected) {
     const T got = read_word(index);
 
     if (got != expected) {
@@ -188,10 +180,7 @@ private:
 
       std::ostringstream oss;
       oss << "readback mismatch"
-          << " addr=" << index
-          << " expected=" << expected
-          << " got=" << got
-          << " time=" << sc_core::sc_time_stamp();
+          << " addr=" << index << " expected=" << expected << " got=" << got << " time=" << sc_core::sc_time_stamp();
 
       SC_REPORT_ERROR("SyscMemoryCycleTB", oss.str().c_str());
     }
@@ -242,15 +231,15 @@ private:
     write_word(last_idx, T(1234));
     check_word(last_idx, T(1234));
 
-    Out(ctx) << sc_core::sc_time_stamp() << " SyscMemoryCycle testbench done, pass="
-             << (pass ? "true" : "false") << '\n';
+    Out(ctx) << sc_core::sc_time_stamp() << " SyscMemoryCycle testbench done, pass=" << (pass ? "true" : "false")
+             << '\n';
 
     sc_core::sc_stop();
   }
 };
 
 template <typename E>
-bool SyscMemoryCycle<E>::run_testbench(Context<E>& ctx) {
+bool SyscMemoryCycle<E>::run_testbench(Context<E> &ctx) {
   sc_core::sc_clock clk("clk", sc_core::sc_time(10, sc_core::SC_NS));
   sc_core::sc_signal<bool> reset;
   sc_core::sc_signal<bool> req;
@@ -303,4 +292,4 @@ bool SyscMemoryCycle<E>::run_testbench(Context<E>& ctx) {
 
 template class SyscMemoryCycle<E>;
 
-}  // namespace adptsysc
+} // namespace adptsysc

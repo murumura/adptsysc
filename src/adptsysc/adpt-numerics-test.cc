@@ -12,17 +12,17 @@ using Complex = std::complex<double>;
 using CVector = Eigen::VectorXcd;
 using CMatrix = Eigen::MatrixXcd;
 
-CVector complex_input(std::mt19937& rng, Eigen::Index count) {
+CVector complex_input(std::mt19937 &rng, Eigen::Index count) {
   std::normal_distribution<double> normal;
   CVector result(count);
-  for (auto& item : result) {
+  for (auto &item : result) {
     item = Complex(normal(rng), normal(rng)) / std::sqrt(2.0);
   }
   return result;
 }
 
 template <typename Optimizer>
-void verify_complex_convergence(Optimizer& optimizer, double tolerance) {
+void verify_complex_convergence(Optimizer &optimizer, double tolerance) {
   optimizer.allocate(3);
   CVector weights = CVector::Zero(3);
   CVector reference(3);

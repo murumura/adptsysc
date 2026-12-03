@@ -6,34 +6,34 @@ using namespace adptsysc;
 
 TEST(AdaptiveDomains, EveryFactoryTypeSupportsIndependentSampleCoefficientAndWorkTypes) {
   const std::vector<std::string> types{
-    "lms",
-    "nlms",
-    "apa",
-    "sign_error",
-    "sign_data",
-    "sign_sign",
-    "dual_sign",
-    "power_of_two_error",
-    "quantized_lms",
-    "lms_newton",
-    "transform_domain",
-    "sliding_dct",
-    "sm_nlms",
-    "sm_apa",
-    "sm_puap",
-    "sm_bnlms",
-    "rls",
-    "rls_alt",
-    "quantized_rls",
-    "qr_rls",
-    "lattice_rls",
-    "normalized_lattice_rls",
-    "error_feedback_lattice_rls",
-    "apriori_lattice_rls",
-    "quantized_lattice_rls",
-    "fdaf",
+      "lms",
+      "nlms",
+      "apa",
+      "sign_error",
+      "sign_data",
+      "sign_sign",
+      "dual_sign",
+      "power_of_two_error",
+      "quantized_lms",
+      "lms_newton",
+      "transform_domain",
+      "sliding_dct",
+      "sm_nlms",
+      "sm_apa",
+      "sm_puap",
+      "sm_bnlms",
+      "rls",
+      "rls_alt",
+      "quantized_rls",
+      "qr_rls",
+      "lattice_rls",
+      "normalized_lattice_rls",
+      "error_feedback_lattice_rls",
+      "apriori_lattice_rls",
+      "quantized_lattice_rls",
+      "fdaf",
   };
-  for (const auto& type : types) {
+  for (const auto &type : types) {
     SCOPED_TRACE(type);
     auto optimizer = make_optimizer<float, std::int16_t, double>({{"otype", type}, {"max_update", 2}});
     optimizer->allocate(3);
@@ -81,7 +81,7 @@ TEST(AdaptiveDomains, UnallocatedConfigurationsCanBeSerializedAndRestored) {
 
 TEST(AdaptiveDomains, ComplexFactoryInstantiatesEverySupportedFamily) {
   using Complex = std::complex<double>;
-  for (const std::string& type : {"lms",
+  for (const std::string &type : {"lms",
                                   "nlms",
                                   "apa",
                                   "sm_nlms",

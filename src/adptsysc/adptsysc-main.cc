@@ -10,11 +10,12 @@
 #include <adptsysc/sysc-wbcic-tlm.hh>
 #include <adptsysc/sysc-wbcic-cycle.hh>
 #include <adptsysc/sysc-psSrrc-engine.hh>
+
 namespace adptsysc {
 
 template <typename E>
-std::unique_ptr<OutputFile<E>>
-OutputFile<E>::open(Context<E>& ctx, const fs::path& requested_path, i64 filesize, mode_t perm) {
+std::unique_ptr<OutputFile<E>> OutputFile<E>::open(Context<E> &ctx, const fs::path &requested_path, i64 filesize,
+                                                   mode_t perm) {
   std::string path = requested_path.string();
   if (path.starts_with('/') && !ctx.arg.chroot.empty()) {
     path = ctx.arg.chroot + "/" + path_clean(path);
@@ -33,10 +34,10 @@ OutputFile<E>::open(Context<E>& ctx, const fs::path& requested_path, i64 filesiz
 }
 
 // Since adptsysc_main is a template, we can't run it without a type parameter.
-// We speculatively run adptsysc_main with SyscMemArch, 
+// We speculatively run adptsysc_main with SyscMemArch,
 // and if the speculation was wrong, re-run it with an actual target type.
 template <typename E>
-int redo_main(std::string_view target, int argc, char** argv) {
+int redo_main(std::string_view target, int argc, char **argv) {
   if constexpr (HAVE_SyscMemArch)
     if (target == SyscMemArch::name)
       return adptsysc_main<SyscMemArch>(argc, argv);
@@ -68,7 +69,7 @@ int redo_main(std::string_view target, int argc, char** argv) {
   if constexpr (HAVE_WidebandCicDecimatorTLMArch)
     if (target == WidebandCicDecimatorTLMArch::name)
       return adptsysc_main<WidebandCicDecimatorTLMArch>(argc, argv);
-      
+
   if constexpr (HAVE_WidebandCicInterpolatorTLMArch)
     if (target == WidebandCicInterpolatorTLMArch::name)
       return adptsysc_main<WidebandCicInterpolatorTLMArch>(argc, argv);
@@ -80,7 +81,7 @@ int redo_main(std::string_view target, int argc, char** argv) {
   if constexpr (HAVE_WidebandCicInterpolatorCycleArch)
     if (target == WidebandCicInterpolatorCycleArch::name)
       return adptsysc_main<WidebandCicInterpolatorCycleArch>(argc, argv);
-      
+
   if constexpr (HAVE_PulseShapeSrrcSharedArch)
     if (target == PulseShapeSrrcSharedArch::name)
       return adptsysc_main<PulseShapeSrrcSharedArch>(argc, argv);
@@ -109,12 +110,11 @@ int adptsysc_main(int argc, char **argv) {
 
   if (!ctx.arg.directory.empty())
     if (chdir(ctx.arg.directory.c_str()) == -1)
-      Fatal(ctx) << "chdir failed: " << ctx.arg.directory
-                 << ": " << errno_string() << "\n";
-  
+      Fatal(ctx) << "chdir failed: " << ctx.arg.directory << ": " << errno_string() << "\n";
+
   // Run testbench if requested
   if (ctx.arg.run_testbench) {
-    Out(ctx) << "run_testbench for " <<  E::name << "\n";
+    Out(ctx) << "run_testbench for " << E::name << "\n";
     bool test_success = E::Impl_T::run_testbench(ctx);
     if (!test_success) {
       return 1; // Return error code if testbench failed
@@ -132,4 +132,4 @@ template class OutputFile<E>;
 template int adptsysc_main<E>(int, char **);
 template int redo_main<E>(std::string_view, int, char **);
 
-}
+} // namespace adptsysc

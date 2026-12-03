@@ -34,26 +34,28 @@ public:
   sc_core::sc_out<bool> rvalid{"rvalid"};
   sc_core::sc_out<T> rdata{"rdata"};
 
+  static std::unique_ptr<SyscMemoryCycle<E>> create(Context<E> &ctx, sc_core::sc_module_name name, std::size_t depth,
+                                                    const T *initptr = nullptr);
 
-  static std::unique_ptr<SyscMemoryCycle<E>>
-  create(Context<E>& ctx,
-         sc_core::sc_module_name name,
-         std::size_t depth,
-         const T* initptr = nullptr);
+  static bool run_testbench(Context<E> &ctx);
 
-  static bool run_testbench(Context<E>& ctx);
+  SyscMemoryCycle(sc_core::sc_module_name name, Context<E> &ctx, std::size_t depth, const T *initptr = nullptr);
 
-  SyscMemoryCycle(sc_core::sc_module_name name,
-                  Context<E>& ctx,
-                  std::size_t depth,
-                  const T* initptr = nullptr);
+  std::size_t size() const {
+    return mem.size();
+  }
 
-  std::size_t size() const { return mem.size(); }
-  T* data() { return mem.data(); }
-  const T* data() const { return mem.data(); }
+  T *data() {
+    return mem.data();
+  }
 
-  void clear(T value = T(0)) { std::fill(mem.begin(), mem.end(), value); }
+  const T *data() const {
+    return mem.data();
+  }
 
+  void clear(T value = T(0)) {
+    std::fill(mem.begin(), mem.end(), value);
+  }
 
 private:
   std::vector<T> mem;
@@ -63,4 +65,4 @@ private:
   void run();
 };
 
-}  // namespace adptsysc
+} // namespace adptsysc

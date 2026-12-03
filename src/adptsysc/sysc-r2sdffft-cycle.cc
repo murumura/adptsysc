@@ -28,17 +28,10 @@ unsigned R2SdfCtrlCycle<E>::ilog2(std::size_t n) {
 }
 
 template <typename E>
-R2SdfCtrlCycle<E>::R2SdfCtrlCycle(sc_core::sc_module_name name,
-                                  std::size_t size,
-                                  FFTFlowMode mode)
-    : sc_core::sc_module(name),
-      stage_sel("stage_sel", ilog2(size)),
-      twiddle_enable("twiddle_enable", ilog2(size)),
-      twiddle_addr("twiddle_addr", ilog2(size)),
-      fft_size(size),
-      nstages(ilog2(size)),
-      flow_mode(mode) {
-  if (fft_size == 0 || (fft_size & (fft_size - 1)) != 0) {
+R2SdfCtrlCycle<E>::R2SdfCtrlCycle(sc_core::sc_module_name name, std::size_t size, FFTFlowMode mode)
+    : sc_core::sc_module(name), stage_sel("stage_sel", ilog2(size)), twiddle_enable("twiddle_enable", ilog2(size)),
+      twiddle_addr("twiddle_addr", ilog2(size)), fft_size(size), nstages(ilog2(size)), flow_mode(mode) {
+  if (!is_pow2(fft_size)) {
     SC_REPORT_FATAL(this->name(), "fft_size must be a power of two");
   }
 
@@ -58,7 +51,8 @@ void R2SdfCtrlCycle<E>::drive_decode(std::size_t c, bool fire) {
 
     const bool tw_en = sel && R2SdfSchedule::twiddle_slot(fft_size, p, flow_mode) >= 0;
     const std::size_t tw_addr = fire && R2SdfSchedule::twiddle_slot(fft_size, p, flow_mode) >= 0
-                                ? R2SdfSchedule::twiddle_index(fft_size, p, flow_mode, c) : 0;
+                                    ? R2SdfSchedule::twiddle_index(fft_size, p, flow_mode, c)
+                                    : 0;
 
     twiddle_enable[p].write(tw_en);
     twiddle_addr[p].write(static_cast<unsigned long long>(tw_addr));
@@ -93,26 +87,19 @@ constexpr unsigned R2SdfStageCycle<E>::base_latency() {
 }
 
 template <typename E>
-typename R2SdfStageCycle<E>::Pair
-R2SdfStageCycle<E>::butterfly(const T& ar,
-                              const T& ai,
-                              const T& br,
-                              const T& bi,
-                              const T& wr,
-                              const T& wi_in,
-                              bool use_tw,
-                              bool dit,
-                              bool inv,
-                              bool scale_half) {
-  const auto y = arithmetic->butterfly({ar, ai}, {br, bi}, {wr, wi_in}, use_tw, dit, inv, stage_index,
-      arithmetic->shift(stage_index, inv, scale_half), [](const auto& a, const auto& b) {
-        return complex_multiply_plain(a, b);
-      });
+typename R2SdfStageCycle<E>::Pair R2SdfStageCycle<E>::butterfly(const T &ar, const T &ai, const T &br, const T &bi,
+                                                                const T &wr, const T &wi_in, bool use_tw, bool dit,
+                                                                bool inv, bool scale_half) {
+  const auto y =
+      arithmetic->butterfly({ar, ai}, {br, bi}, {wr, wi_in}, use_tw, dit, inv, stage_index,
+                            arithmetic->shift(stage_index, inv, scale_half), [](const auto &a, const auto &b) {
+                              return complex_multiply_plain(a, b);
+                            });
   return {y.y0.re, y.y0.im, y.y1.re, y.y1.im};
 }
 
 template <typename E>
-R2SdfStageCycle<E>::R2SdfStageCycle(sc_core::sc_module_name name, FFTFixedArithmetic<E>* engine)
+R2SdfStageCycle<E>::R2SdfStageCycle(sc_core::sc_module_name name, FFTFixedArithmetic<E> *engine)
     : sc_core::sc_module(name), arithmetic(engine ? engine : &local_arithmetic) {
   SC_CTHREAD(run, clk.pos());
   async_reset_signal_is(reset, true);
@@ -156,11 +143,8 @@ void R2SdfStageCycle<E>::run() {
     in_ready.write(ready_now);
 
     if (accept) {
-      pending = butterfly(a_re.read(), a_im.read(),
-                          b_re.read(), b_im.read(),
-                          tw_re.read(), tw_im.read(),
-                          use_twiddle.read(), dit_mode.read(),
-                          inverse.read(), scale_half.read());
+      pending = butterfly(a_re.read(), a_im.read(), b_re.read(), b_im.read(), tw_re.read(), tw_im.read(),
+                          use_twiddle.read(), dit_mode.read(), inverse.read(), scale_half.read());
 
       unsigned latency = base_latency();
       if (use_twiddle.read()) {
@@ -189,35 +173,21 @@ unsigned R2SdfFFTCycle<E>::ilog2(std::size_t n) {
 }
 
 template <typename E>
-std::size_t R2SdfFFTCycle<E>::bit_reverse_index(std::size_t x,
-                                                unsigned bits) {
+std::size_t R2SdfFFTCycle<E>::bit_reverse_index(std::size_t x, unsigned bits) {
   return R2SdfSchedule::bit_reverse(x, bits);
 }
 
 template <typename E>
-std::unique_ptr<R2SdfFFTCycle<E>>
-R2SdfFFTCycle<E>::create(Context<E>& ctx,
-                         sc_core::sc_module_name name,
-                         std::size_t size,
-                         FFTFlowMode mode) {
+std::unique_ptr<R2SdfFFTCycle<E>> R2SdfFFTCycle<E>::create(Context<E> &ctx, sc_core::sc_module_name name,
+                                                           std::size_t size, FFTFlowMode mode) {
   return std::make_unique<R2SdfFFTCycle<E>>(ctx, name, size, mode);
 }
 
 template <typename E>
-R2SdfFFTCycle<E>::R2SdfFFTCycle(Context<E>& c,
-                                sc_core::sc_module_name name,
-                                std::size_t size,
-                                FFTFlowMode mode)
-    : sc_core::sc_module(name),
-      ctx(c),
-      fft_size(size),
-      nstages(ilog2(size)),
-      flow_mode(mode),
-      scale_each_stage(E::scale_each_stage),
-      arithmetic(size),
-      data(size, WorkCx{}),
-      twiddle(size / 2, WorkCx{}) {
-  if (fft_size < 2 || (fft_size & (fft_size - 1)) != 0) {
+R2SdfFFTCycle<E>::R2SdfFFTCycle(Context<E> &c, sc_core::sc_module_name name, std::size_t size, FFTFlowMode mode)
+    : sc_core::sc_module(name), ctx(c), fft_size(size), nstages(ilog2(size)), flow_mode(mode),
+      scale_each_stage(E::scale_each_stage), arithmetic(size), data(size, WorkCx{}), twiddle(size / 2, WorkCx{}) {
+  if (fft_size < 2 || !is_pow2(fft_size)) {
     SC_REPORT_FATAL(this->name(), "fft_size must be a power of two >= 2");
   }
 
@@ -290,8 +260,8 @@ template <typename E>
 void R2SdfFFTCycle<E>::drive_stage_request() {
   const std::size_t i0 = group_base + butterfly_idx;
   const std::size_t i1 = i0 + stage_half();
-  const WorkCx& a = data[i0];
-  const WorkCx& b = data[i1];
+  const WorkCx &a = data[i0];
+  const WorkCx &b = data[i1];
 
   std::size_t k = twiddle_index();
   if (k >= twiddle.size()) {
@@ -356,111 +326,111 @@ void R2SdfFFTCycle<E>::run() {
 
   while (true) {
     switch (state) {
-      case State::COLLECT: {
-        busy.write(false);
-        in_ready.write(true);
-        out_valid.write(false);
-        out_last.write(false);
+    case State::COLLECT: {
+      busy.write(false);
+      in_ready.write(true);
+      out_valid.write(false);
+      out_last.write(false);
 
-        if (in_valid.read() && in_ready.read()) {
-          if (input_idx == 0) {
-            inverse_latched = inverse.read();
-            arithmetic.reset_stats();
-          }
-
-          data[input_idx] = arithmetic.input({Value(din_re.read()), Value(din_im.read())});
-          const bool final_sample = (input_idx + 1 == fft_size);
-          if (in_last.read() != final_sample) {
-            SC_REPORT_WARNING(this->name(), "in_last does not match configured fft_size");
-          }
-
-          ++input_idx;
-          if (input_idx == fft_size) {
-            input_idx = 0;
-            in_ready.write(false);
-            busy.write(true);
-            state = State::PREPARE;
-          }
+      if (in_valid.read() && in_ready.read()) {
+        if (input_idx == 0) {
+          inverse_latched = inverse.read();
+          arithmetic.reset_stats();
         }
-        break;
+
+        data[input_idx] = arithmetic.input({Value(din_re.read()), Value(din_im.read())});
+        const bool final_sample = (input_idx + 1 == fft_size);
+        if (in_last.read() != final_sample) {
+          SC_REPORT_WARNING(this->name(), "in_last does not match configured fft_size");
+        }
+
+        ++input_idx;
+        if (input_idx == fft_size) {
+          input_idx = 0;
+          in_ready.write(false);
+          busy.write(true);
+          state = State::PREPARE;
+        }
       }
+      break;
+    }
 
-      case State::PREPARE:
-        busy.write(true);
-        in_ready.write(false);
-        if (flow_mode == FFTFlowMode::DIT) {
-          bit_reverse_data();
-        }
-        stage_idx = 0;
-        group_base = 0;
-        butterfly_idx = 0;
-        state = State::STAGE_SEND;
-        break;
+    case State::PREPARE:
+      busy.write(true);
+      in_ready.write(false);
+      if (flow_mode == FFTFlowMode::DIT) {
+        bit_reverse_data();
+      }
+      stage_idx = 0;
+      group_base = 0;
+      butterfly_idx = 0;
+      state = State::STAGE_SEND;
+      break;
 
-      case State::STAGE_SEND:
-        busy.write(true);
-        drive_stage_request();
-        stg_in_valid.write(true);
-        if (stg_in_valid.read() && stg_in_ready.read()) {
-          state = State::STAGE_WAIT;
-        }
-        break;
+    case State::STAGE_SEND:
+      busy.write(true);
+      drive_stage_request();
+      stg_in_valid.write(true);
+      if (stg_in_valid.read() && stg_in_ready.read()) {
+        state = State::STAGE_WAIT;
+      }
+      break;
 
-      case State::STAGE_WAIT:
-        busy.write(true);
-        stg_in_valid.write(false);
-        if (stg_out_valid.read()) {
-          const std::size_t i0 = group_base + butterfly_idx;
-          const std::size_t i1 = i0 + stage_half();
-          data[i0] = WorkCx{stg_y0_re.read(), stg_y0_im.read()};
-          data[i1] = WorkCx{stg_y1_re.read(), stg_y1_im.read()};
+    case State::STAGE_WAIT:
+      busy.write(true);
+      stg_in_valid.write(false);
+      if (stg_out_valid.read()) {
+        const std::size_t i0 = group_base + butterfly_idx;
+        const std::size_t i1 = i0 + stage_half();
+        data[i0] = WorkCx{stg_y0_re.read(), stg_y0_im.read()};
+        data[i1] = WorkCx{stg_y1_re.read(), stg_y1_im.read()};
 
-          advance_butterfly();
-          if (group_base >= fft_size) {
-            state = State::NEXT_STAGE;
-          } else {
-            state = State::STAGE_SEND;
-          }
-        }
-        break;
-
-      case State::NEXT_STAGE:
-        group_base = 0;
-        butterfly_idx = 0;
-        ++stage_idx;
-        if (stage_idx >= nstages) {
-          state = State::FINALIZE;
+        advance_butterfly();
+        if (group_base >= fft_size) {
+          state = State::NEXT_STAGE;
         } else {
           state = State::STAGE_SEND;
         }
-        break;
-
-      case State::FINALIZE:
-        if (flow_mode == FFTFlowMode::DIF) {
-          bit_reverse_data();
-        }
-        output_idx = 0;
-        drive_output();
-        state = State::OUTPUT;
-        break;
-
-      case State::OUTPUT: {
-        busy.write(true);
-        if (out_valid.read() && out_ready.read()) {
-          ++output_idx;
-          if (output_idx == fft_size) {
-            output_idx = 0;
-            out_valid.write(false);
-            out_last.write(false);
-            in_ready.write(true);
-            busy.write(false);
-            state = State::COLLECT;
-          } else {
-            drive_output();
-          }
-        }
-        break;
       }
+      break;
+
+    case State::NEXT_STAGE:
+      group_base = 0;
+      butterfly_idx = 0;
+      ++stage_idx;
+      if (stage_idx >= nstages) {
+        state = State::FINALIZE;
+      } else {
+        state = State::STAGE_SEND;
+      }
+      break;
+
+    case State::FINALIZE:
+      if (flow_mode == FFTFlowMode::DIF) {
+        bit_reverse_data();
+      }
+      output_idx = 0;
+      drive_output();
+      state = State::OUTPUT;
+      break;
+
+    case State::OUTPUT: {
+      busy.write(true);
+      if (out_valid.read() && out_ready.read()) {
+        ++output_idx;
+        if (output_idx == fft_size) {
+          output_idx = 0;
+          out_valid.write(false);
+          out_last.write(false);
+          in_ready.write(true);
+          busy.write(false);
+          state = State::COLLECT;
+        } else {
+          drive_output();
+        }
+      }
+      break;
+    }
     }
 
     wait();
@@ -477,7 +447,7 @@ void R2SdfFFTCycle<E>::drive_output() {
 }
 
 template <typename E>
-void R2SdfFFTCycle<E>::trace_waveform(sc_core::sc_trace_file* waveform) const {
+void R2SdfFFTCycle<E>::trace_waveform(sc_core::sc_trace_file *waveform) const {
   sc_core::sc_trace(waveform, stage_idx, "fft.stage_index");
   sc_core::sc_trace(waveform, group_base, "fft.group_base");
   sc_core::sc_trace(waveform, butterfly_idx, "fft.butterfly_index");
@@ -499,7 +469,7 @@ void R2SdfFFTCycle<E>::trace_waveform(sc_core::sc_trace_file* waveform) const {
 }
 
 template <typename E>
-void R2SdfFFTCycle<E>::update_hyperparams(const json& params) {
+void R2SdfFFTCycle<E>::update_hyperparams(const json &params) {
   if (state != State::COLLECT || input_idx != 0) {
     throw std::logic_error("FFT configuration can only change between frames");
   }
@@ -550,15 +520,12 @@ public:
 
   bool pass = true;
 
-  R2SdfFFTCycleTB(sc_core::sc_module_name name,
-                   Context<E>& ctx,
-                   std::size_t fft_size)
+  R2SdfFFTCycleTB(sc_core::sc_module_name name, Context<E> &ctx, std::size_t fft_size)
       : sc_core::sc_module(name), ctx(ctx), fft_size(fft_size) {
     SC_THREAD(run);
     sensitive << clk.pos();
     if (ctx.arg.trace) {
-      const fs::path dir = ctx.arg.output.empty()
-        ? fs::path("r2sdf_fft_traces") : fs::path(ctx.arg.output);
+      const fs::path dir = ctx.arg.output.empty() ? fs::path("r2sdf_fft_traces") : fs::path(ctx.arg.output);
       const std::string mode = ctx.arg.compute_ifft ? "ifft_constant" : "fft_impulse";
       trace_prefix = (dir / ("R2SdfFFTCycle." + mode)).string();
       human_trace = OutputFile<E>::open(ctx, trace_prefix + ".trace");
@@ -569,7 +536,8 @@ public:
   }
 
   void export_trace() {
-    if (!ctx.arg.trace) return;
+    if (!ctx.arg.trace)
+      return;
     if (input_samples.size() != fft_size || output_samples.size() != fft_size) {
       pass = false;
       SC_REPORT_ERROR("R2SdfFFTCycleTB", "Incomplete FFT trace frame");
@@ -588,12 +556,10 @@ public:
     for (std::size_t i = 0; i < fft_size; ++i) {
       const T expected = ctx.arg.compute_ifft ? (i == 0 ? T(1) : T(0)) : T(1);
       std::ostringstream row;
-      row << std::setprecision(std::numeric_limits<double>::max_digits10)
-          << i << ',' << static_cast<double>(input_samples[i].re)
-          << ',' << static_cast<double>(input_samples[i].im)
-          << ',' << static_cast<double>(output_samples[i].re)
-          << ',' << static_cast<double>(output_samples[i].im)
-          << ',' << static_cast<double>(expected) << ",0";
+      row << std::setprecision(std::numeric_limits<double>::max_digits10) << i << ','
+          << static_cast<double>(input_samples[i].re) << ',' << static_cast<double>(input_samples[i].im) << ','
+          << static_cast<double>(output_samples[i].re) << ',' << static_cast<double>(output_samples[i].im) << ','
+          << static_cast<double>(expected) << ",0";
       csv->write_line(row.str());
       write_syscfx_hexword<E>(*in_re, input_samples[i].re);
       write_syscfx_hexword<E>(*in_im, input_samples[i].im);
@@ -602,14 +568,14 @@ public:
       write_syscfx_hexword<E>(*ref_re, expected);
       write_syscfx_hexword<E>(*ref_im, T(0));
     }
-    for (auto* file : {csv.get(), in_re.get(), in_im.get(), out_re.get(), out_im.get(), ref_re.get(), ref_im.get()}) {
+    for (auto *file : {csv.get(), in_re.get(), in_im.get(), out_re.get(), out_im.get(), ref_re.get(), ref_im.get()}) {
       file->close(ctx);
     }
     human_trace->close(ctx);
   }
 
 private:
-  Context<E>& ctx;
+  Context<E> &ctx;
   std::size_t fft_size = 0;
   std::string trace_prefix;
   std::unique_ptr<OutputFile<E>> human_trace;
@@ -620,10 +586,8 @@ private:
     while (true) {
       wait();
       std::ostringstream row;
-      row << sc_core::sc_time_stamp() << ',' << reset.read() << ','
-          << in_valid.read() << ',' << in_ready.read() << ','
-          << din_re.read() << ',' << din_im.read() << ','
-          << out_valid.read() << ',' << out_ready.read() << ','
+      row << sc_core::sc_time_stamp() << ',' << reset.read() << ',' << in_valid.read() << ',' << in_ready.read() << ','
+          << din_re.read() << ',' << din_im.read() << ',' << out_valid.read() << ',' << out_ready.read() << ','
           << dout_re.read() << ',' << dout_im.read() << ',' << out_last.read();
       human_trace->write_line(row.str());
     }
@@ -654,7 +618,8 @@ private:
       in_last.write(i + 1 == fft_size);
       in_valid.write(true);
       wait();
-      if (ctx.arg.trace) input_samples.push_back(CxT{re, T(0)});
+      if (ctx.arg.trace)
+        input_samples.push_back(CxT{re, T(0)});
       in_valid.write(false);
       in_last.write(false);
     }
@@ -666,9 +631,7 @@ private:
         continue;
       }
 
-      const T exp_re = ctx.arg.compute_ifft
-                           ? (out_idx == 0 ? T(1) : T(0))
-                           : T(1);
+      const T exp_re = ctx.arg.compute_ifft ? (out_idx == 0 ? T(1) : T(0)) : T(1);
       const T exp_im = T(0);
       if (dout_re.read() != exp_re || dout_im.read() != exp_im) {
         pass = false;
@@ -678,20 +641,20 @@ private:
         pass = false;
         SC_REPORT_ERROR("R2SdfFFTCycleTB", "out_last mismatch");
       }
-      if (ctx.arg.trace) output_samples.push_back(CxT{dout_re.read(), dout_im.read()});
+      if (ctx.arg.trace)
+        output_samples.push_back(CxT{dout_re.read(), dout_im.read()});
       ++out_idx;
     }
 
     if (ctx.arg.verbose) {
-      Out(ctx) << "R2SdfFFTCycle testbench pass="
-               << (pass ? "true" : "false") << "\n";
+      Out(ctx) << "R2SdfFFTCycle testbench pass=" << (pass ? "true" : "false") << "\n";
     }
     sc_core::sc_stop();
   }
 };
 
 template <typename E>
-bool R2SdfFFTCycle<E>::run_testbench(Context<E>& ctx) {
+bool R2SdfFFTCycle<E>::run_testbench(Context<E> &ctx) {
   sc_core::sc_clock clk("clk", sc_core::sc_time(10, sc_core::SC_NS));
   sc_core::sc_signal<bool> reset;
   sc_core::sc_signal<bool> inverse;
@@ -707,9 +670,8 @@ bool R2SdfFFTCycle<E>::run_testbench(Context<E>& ctx) {
   sc_core::sc_signal<bool> out_last;
   sc_core::sc_signal<bool> busy;
 
-  auto dut = R2SdfFFTCycle<E>::create(
-      ctx, "r2sdf_fft_cycle_dut", E::fft_size,
-      E::use_dit ? FFTFlowMode::DIT : FFTFlowMode::DIF);
+  auto dut = R2SdfFFTCycle<E>::create(ctx, "r2sdf_fft_cycle_dut", E::fft_size,
+                                      E::use_dit ? FFTFlowMode::DIT : FFTFlowMode::DIF);
   R2SdfFFTCycleTB<E> tb("r2sdf_fft_cycle_tb", ctx, E::fft_size);
 
   dut->clk(clk);
@@ -741,7 +703,7 @@ bool R2SdfFFTCycle<E>::run_testbench(Context<E>& ctx) {
   tb.dout_im(dout_im);
   tb.out_last(out_last);
 
-  sc_core::sc_trace_file* waveform = nullptr;
+  sc_core::sc_trace_file *waveform = nullptr;
   if (ctx.arg.waveform) {
     const fs::path dir = ctx.arg.output.empty() ? fs::path("r2sdf_fft_traces") : fs::path(ctx.arg.output);
     fs::create_directories(dir);
@@ -766,7 +728,8 @@ bool R2SdfFFTCycle<E>::run_testbench(Context<E>& ctx) {
   }
 
   sc_core::sc_start();
-  if (waveform) sc_core::sc_close_vcd_trace_file(waveform);
+  if (waveform)
+    sc_core::sc_close_vcd_trace_file(waveform);
   tb.export_trace();
   return tb.pass;
 }
@@ -775,4 +738,4 @@ template class R2SdfCtrlCycle<E>;
 template class R2SdfStageCycle<E>;
 template class R2SdfFFTCycle<E>;
 
-}  // namespace adptsysc
+} // namespace adptsysc

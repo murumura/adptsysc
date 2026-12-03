@@ -16,7 +16,8 @@
 
 namespace adptsysc {
 
-template <typename E> struct Context;
+template <typename E>
+struct Context;
 
 // One accepted sample. The index belongs to the rate domain at this socket.
 // TLM transports this object synchronously; no module retains the payload pointer.
@@ -27,23 +28,22 @@ struct WbCicTlmSample {
 
 namespace wbcic_tlm_detail {
 
-inline WbCicTlmSample& sample(tlm::tlm_generic_payload& trans) {
-  if (trans.get_command() != tlm::TLM_WRITE_COMMAND || trans.get_address() != 0 ||
-      trans.get_byte_enable_ptr() || !trans.get_data_ptr() ||
-      trans.get_data_length() != sizeof(WbCicTlmSample) ||
+inline WbCicTlmSample &sample(tlm::tlm_generic_payload &trans) {
+  if (trans.get_command() != tlm::TLM_WRITE_COMMAND || trans.get_address() != 0 || trans.get_byte_enable_ptr() ||
+      !trans.get_data_ptr() || trans.get_data_length() != sizeof(WbCicTlmSample) ||
       trans.get_streaming_width() < sizeof(WbCicTlmSample)) {
     trans.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
     throw std::invalid_argument("invalid WBCIC sample transaction");
   }
-  return *reinterpret_cast<WbCicTlmSample*>(trans.get_data_ptr());
+  return *reinterpret_cast<WbCicTlmSample *>(trans.get_data_ptr());
 }
 
 template <typename Socket>
-void send(Socket& socket, WbCicTlmSample sample, sc_core::sc_time& delay) {
+void send(Socket &socket, WbCicTlmSample sample, sc_core::sc_time &delay) {
   tlm::tlm_generic_payload trans;
   trans.set_command(tlm::TLM_WRITE_COMMAND);
   trans.set_address(0);
-  trans.set_data_ptr(reinterpret_cast<unsigned char*>(&sample));
+  trans.set_data_ptr(reinterpret_cast<unsigned char *>(&sample));
   trans.set_data_length(sizeof(sample));
   trans.set_streaming_width(sizeof(sample));
   trans.set_response_status(tlm::TLM_INCOMPLETE_RESPONSE);
@@ -53,7 +53,7 @@ void send(Socket& socket, WbCicTlmSample sample, sc_core::sc_time& delay) {
   }
 }
 
-}  // namespace wbcic_tlm_detail
+} // namespace wbcic_tlm_detail
 
 // Stateful arithmetic nodes are independent modules with real TLM sockets.
 // Core is one of the same arithmetic primitives used by the math engine.
@@ -69,12 +69,14 @@ public:
     reset();
   }
 
-  void reset() { operation.reset(); }
+  void reset() {
+    operation.reset();
+  }
 
 private:
   Core operation;
 
-  void b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+  void b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
     auto packet = wbcic_tlm_detail::sample(trans);
     packet.value = operation.step(packet.value);
     wbcic_tlm_detail::send(output, packet, delay);
@@ -93,7 +95,7 @@ public:
   }
 
 private:
-  void b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+  void b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
     const auto packet = wbcic_tlm_detail::sample(trans);
     auto upper_delay = delay;
     auto lower_delay = delay;
@@ -114,13 +116,16 @@ public:
     input.register_b_transport(this, &WbCicTlmDownsample::b_transport);
   }
 
-  void reset() { phase = 0; output_index = 0; }
+  void reset() {
+    phase = 0;
+    output_index = 0;
+  }
 
 private:
   std::size_t phase{0};
   std::size_t output_index{0};
 
-  void b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+  void b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
     auto packet = wbcic_tlm_detail::sample(trans);
     if (phase == 0) {
       packet.index = output_index++;
@@ -144,7 +149,7 @@ public:
   void reset() {}
 
 private:
-  void b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+  void b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
     const auto packet = wbcic_tlm_detail::sample(trans);
     for (std::size_t phase = 0; phase < M; ++phase) {
       wbcic_tlm_detail::send(output, {phase == 0 ? packet.value : 0.0, packet.index * M + phase}, delay);
@@ -166,10 +171,10 @@ public:
     lower.register_b_transport(this, &WbCicTlmJoin::lower_transport);
   }
 
-  void reset() { 
-    upper_pending.clear(); 
-    lower_pending.clear(); 
-    next_index = 0; 
+  void reset() {
+    upper_pending.clear();
+    lower_pending.clear();
+    next_index = 0;
   }
 
 private:
@@ -177,9 +182,9 @@ private:
   std::unordered_map<std::size_t, double> lower_pending;
   std::size_t next_index{0};
 
-  void receive(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay, bool is_upper) {
+  void receive(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay, bool is_upper) {
     const auto packet = wbcic_tlm_detail::sample(trans);
-    auto& pending = is_upper ? upper_pending : lower_pending;
+    auto &pending = is_upper ? upper_pending : lower_pending;
     if (packet.index < next_index || !pending.emplace(packet.index, packet.value).second) {
       throw std::logic_error("duplicate or out-of-order WBCIC branch sample");
     }
@@ -193,10 +198,11 @@ private:
     trans.set_response_status(tlm::TLM_OK_RESPONSE);
   }
 
-  void upper_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+  void upper_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
     receive(trans, delay, true);
   }
-  void lower_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+
+  void lower_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
     receive(trans, delay, false);
   }
 };
@@ -214,9 +220,9 @@ public:
   tlm_utils::simple_target_socket<WbCicDecimatorTLM> input{"input"};
 
   explicit WbCicDecimatorTLM(sc_core::sc_module_name name)
-      : sc_core::sc_module(name), upper_comp("upper_comp", Comp(coeff_a())),
-        upper_scale("upper_scale", Gain{scale()}), lower_x2("lower_x2", Gain{2.0}),
-        post_comp("post_comp", Comp(coeff_a())), post_scale("post_scale", Gain{scale()}) {
+      : sc_core::sc_module(name), upper_comp("upper_comp", Comp(coeff_a())), upper_scale("upper_scale", Gain{scale()}),
+        lower_x2("lower_x2", Gain{2.0}), post_comp("post_comp", Comp(coeff_a())),
+        post_scale("post_scale", Gain{scale()}) {
     static_assert(E::m > 1 && E::k > 0 && E::k % 2 == 0);
     input.register_b_transport(this, &WbCicDecimatorTLM::b_transport);
     dispatch.bind(shared_integrator.input);
@@ -237,41 +243,50 @@ public:
     post_comp.output.bind(post_scale.input);
   }
 
-  auto& get_output_socket() { return post_scale.output; }
-  static bool run_testbench(Context<E>& ctx);
+  auto &get_output_socket() {
+    return post_scale.output;
+  }
+
+  static bool run_testbench(Context<E> &ctx);
 
   json get_hyperparams() const override {
     return wbcic_detail::tap_hyperparams<E>("WbCicDecimatorTLM", false,
                                             wbcic_detail::parse_tap_hyperparams<E>(json::object(), false));
   }
 
-  void update_hyperparams(const json& params) override {
-    if (accepted) throw std::logic_error("Reset WBCIC TLM before changing hyperparameters");
+  void update_hyperparams(const json &params) override {
+    if (accepted)
+      throw std::logic_error("Reset WBCIC TLM before changing hyperparameters");
     wbcic_detail::validate_topology_taps<E>(params, false);
     reset();
   }
 
   void reset() {
     accepted = 0;
-    shared_integrator.reset(); 
-    upper_delay.reset(); 
-    upper_integrator.reset(); 
+    shared_integrator.reset();
+    upper_delay.reset();
+    upper_integrator.reset();
     upper_down.reset();
-    upper_comb.reset(); 
-    upper_comp.reset(); 
-    upper_scale.reset(); 
+    upper_comb.reset();
+    upper_comp.reset();
+    upper_scale.reset();
     lower_down.reset();
-    lower_delay.reset(); 
-    lower_x2.reset(); 
-    join.reset(); 
-    post_comb.reset(); 
-    post_comp.reset(); 
+    lower_delay.reset();
+    lower_x2.reset();
+    join.reset();
+    post_comb.reset();
+    post_comp.reset();
     post_scale.reset();
   }
 
 private:
-  static double coeff_a() { return wbcic_detail::WbCicCoeffs<E, double>::a(); }
-  static double scale() { return wbcic_detail::WbCicCoeffs<E, double>::scale(); }
+  static double coeff_a() {
+    return wbcic_detail::WbCicCoeffs<E, double>::a();
+  }
+
+  static double scale() {
+    return wbcic_detail::WbCicCoeffs<E, double>::scale();
+  }
 
   tlm_utils::simple_initiator_socket<WbCicDecimatorTLM> dispatch{"dispatch"};
   WbCicTlmStage<Integrator> shared_integrator{"shared_integrator"};
@@ -291,9 +306,10 @@ private:
   WbCicTlmStage<Gain> post_scale;
   std::size_t accepted{0};
 
-  void b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+  void b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
     auto packet = wbcic_tlm_detail::sample(trans);
-    if (!std::isfinite(packet.value)) throw std::invalid_argument("non-finite WBCIC input");
+    if (!std::isfinite(packet.value))
+      throw std::invalid_argument("non-finite WBCIC input");
     packet.index = accepted++;
     wbcic_tlm_detail::send(dispatch, packet, delay);
     trans.set_response_status(tlm::TLM_OK_RESPONSE);
@@ -338,19 +354,19 @@ public:
     shared_integrator.output.bind(output_gain.input);
   }
 
-  auto& get_output_socket() { 
-    return output_gain.output; 
+  auto &get_output_socket() {
+    return output_gain.output;
   }
 
-  static bool run_testbench(Context<E>& ctx);
+  static bool run_testbench(Context<E> &ctx);
 
   json get_hyperparams() const override {
     return wbcic_detail::tap_hyperparams<E>("WbCicInterpolatorTLM", true,
                                             wbcic_detail::parse_tap_hyperparams<E>(json::object(), true));
   }
 
-  void update_hyperparams(const json& params) override {
-    if (accepted) 
+  void update_hyperparams(const json &params) override {
+    if (accepted)
       throw std::logic_error("Reset WBCIC TLM before changing hyperparameters");
     wbcic_detail::validate_topology_taps<E>(params, true);
     reset();
@@ -358,15 +374,31 @@ public:
 
   void reset() {
     accepted = 0;
-    shared_comb.reset(); shared_comp.reset(); shared_scale.reset(); upper_comb.reset();
-    upper_comp.reset(); upper_scale.reset(); upper_up.reset(); upper_integrator.reset();
-    upper_delay.reset(); lower_delay.reset(); lower_x2.reset(); lower_up.reset();
-    join.reset(); shared_integrator.reset(); output_gain.reset();
+    shared_comb.reset();
+    shared_comp.reset();
+    shared_scale.reset();
+    upper_comb.reset();
+    upper_comp.reset();
+    upper_scale.reset();
+    upper_up.reset();
+    upper_integrator.reset();
+    upper_delay.reset();
+    lower_delay.reset();
+    lower_x2.reset();
+    lower_up.reset();
+    join.reset();
+    shared_integrator.reset();
+    output_gain.reset();
   }
 
 private:
-  static double coeff_a() { return wbcic_detail::WbCicCoeffs<E, double>::a(); }
-  static double scale() { return wbcic_detail::WbCicCoeffs<E, double>::scale(); }
+  static double coeff_a() {
+    return wbcic_detail::WbCicCoeffs<E, double>::a();
+  }
+
+  static double scale() {
+    return wbcic_detail::WbCicCoeffs<E, double>::scale();
+  }
 
   tlm_utils::simple_initiator_socket<WbCicInterpolatorTLM> dispatch{"dispatch"};
   WbCicTlmStage<Comb> shared_comb{"shared_comb"};
@@ -387,9 +419,10 @@ private:
   WbCicTlmStage<Gain> output_gain;
   std::size_t accepted{0};
 
-  void b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+  void b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
     auto packet = wbcic_tlm_detail::sample(trans);
-    if (!std::isfinite(packet.value)) throw std::invalid_argument("non-finite WBCIC input");
+    if (!std::isfinite(packet.value))
+      throw std::invalid_argument("non-finite WBCIC input");
     packet.index = accepted++;
     // Send through the first stage's target socket; keep top-level ingress independent.
     wbcic_tlm_detail::send(dispatch, packet, delay);
@@ -397,4 +430,4 @@ private:
   }
 };
 
-}  // namespace adptsysc
+} // namespace adptsysc

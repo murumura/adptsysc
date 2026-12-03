@@ -6,12 +6,12 @@
 #include <adptsysc/design-lib.hh>
 #endif
 
+#include <adptsysc/adpt-fdaf.hh>
+#include <adptsysc/adpt-lattice.hh>
 #include <adptsysc/adpt-lms.hh>
 #include <adptsysc/adpt-projection.hh>
 #include <adptsysc/adpt-rls.hh>
-#include <adptsysc/adpt-lattice.hh>
 #include <adptsysc/adpt-sliding-dct.hh>
-#include <adptsysc/adpt-fdaf.hh>
 
 namespace adptsysc {
 
@@ -22,8 +22,9 @@ template <typename SampleT, typename CoeffT = SampleT, typename WorkT = SampleT>
 using SMAffineProjectionOptimizer = SMAPAOptimizer<SampleT, CoeffT, WorkT>;
 
 template <typename SampleT, typename CoeffT = SampleT, typename WorkT = SampleT>
-std::unique_ptr<AdaptiveOptimizer<SampleT, CoeffT, WorkT>> make_optimizer(const json& params) {
+std::unique_ptr<AdaptiveOptimizer<SampleT, CoeffT, WorkT>> make_optimizer(const json &params) {
   const std::string type = to_lower(params.value("otype", "lms"));
+
   if (type == "lms" || type == "leaky_lms") {
     json config = params;
     if (type == "leaky_lms" && !config.contains("leakage")) {
@@ -85,7 +86,7 @@ std::unique_ptr<AdaptiveOptimizer<SampleT, CoeffT, WorkT>> make_optimizer(const 
   if (type == "transform_domain" || type == "td_lms" || type == "dct_lms" || type == "dft_lms") {
     json config = params;
     if (type == "dct_lms" || type == "dft_lms") {
-      config["matrix"] = type == "dft_lms" ? "dft" : "dct";
+      config["matrix"] = (type == "dft_lms") ? "dft" : "dct";
     }
     return std::make_unique<TransformDomainOptimizer<SampleT, CoeffT, WorkT>>(config);
   }
@@ -110,11 +111,12 @@ std::unique_ptr<AdaptiveOptimizer<SampleT, CoeffT, WorkT>> make_optimizer(const 
   if (type == "fdaf" || type == "fdaf_optimizer" || type == "overlap_save_fdaf") {
     return std::make_unique<FDAFOptimizer<SampleT, CoeffT, WorkT>>(params);
   }
+
   throw std::invalid_argument("invalid adaptive optimizer type: " + type);
 }
 
 template <typename SampleT, typename CoeffT = SampleT, typename WorkT = SampleT>
-AdaptiveOptimizer<SampleT, CoeffT, WorkT>* create_optimizer(const json& params) {
+AdaptiveOptimizer<SampleT, CoeffT, WorkT> *create_optimizer(const json &params) {
   return make_optimizer<SampleT, CoeffT, WorkT>(params).release();
 }
 

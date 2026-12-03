@@ -8,7 +8,7 @@ using namespace sc_core;
 using namespace sc_dt;
 using namespace std;
 
-int sc_main(int argc, char* argv[]) {
- 
+int sc_main(int argc, char *argv[]) {
+
   return adptsysc::adptsysc_main<adptsysc::ADPT_FIRST_TARGET>(argc, argv);
 }

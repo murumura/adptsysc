@@ -16,71 +16,73 @@
 namespace adptsysc {
 
 // Forward declarations
-template <typename E> class  OutputFile;
-template <typename E> struct Context;
+template <typename E>
+class OutputFile;
+template <typename E>
+struct Context;
 
 class MappedFile;
 
 template <typename E>
 class Out {
- public:
+public:
   Out(Context<E> &ctx) {}
 
   template <typename T>
-  Out& operator<<(T&& val) {
+  Out &operator<<(T &&val) {
     out << std::forward<T>(val);
     return *this;
   }
 
- private:
+private:
   std::osyncstream out{std::cout};
 };
 
 template <typename E>
 class Fatal {
- public:
+public:
   Fatal(Context<E> &ctx);
 
   [[noreturn]] ~Fatal();
 
   template <typename T>
-  Fatal& operator<<(T&& val) {
+  Fatal &operator<<(T &&val) {
     out << std::forward<T>(val);
     return *this;
   }
 
- private:
+private:
   std::osyncstream out{std::cerr};
 };
 
 template <typename E>
 class Error {
- public:
+public:
   Error(Context<E> &ctx);
 
   template <typename T>
-  Error& operator<<(T&& val) {
+  Error &operator<<(T &&val) {
     out << std::forward<T>(val);
     return *this;
   }
 
- private:
+private:
   std::osyncstream out{std::cerr};
 };
 
 template <typename E>
 class Warn {
- public:
+public:
   Warn(Context<E> &ctx);
 
   template <typename T>
-  Warn& operator<<(T&& val) {
+  Warn &operator<<(T &&val) {
     if (out)
       *out << std::forward<T>(val);
     return *this;
   }
 
- private:
+private:
   std::optional<std::osyncstream> out;
 };
 
@@ -153,13 +155,13 @@ struct Context {
     // ------------------------------------------------------------
     // Memory timing model
     // ------------------------------------------------------------
-    int mem_rddly_cycls = 1;  // cycles of RAM read latency
-    int mem_wrdly_cycls = 1;  // cycles of RAM write latency
+    int mem_rddly_cycls = 1; // cycles of RAM read latency
+    int mem_wrdly_cycls = 1; // cycles of RAM write latency
 
     // ------------------------------------------------------------
     // Misc
     // ------------------------------------------------------------
-    int filler = -1;  // -1 = no filler
+    int filler = -1; // -1 = no filler
   } arg;
 
   void checkpoint() {
@@ -176,15 +178,15 @@ struct Context {
 
   // Output buffer
   std::unique_ptr<OutputFile<E>> output_file;
-  u8* buf = nullptr;
+  u8 *buf = nullptr;
   bool overwrite_output_file = true;
 
   void reset() {}
 };
 
 class MappedFile {
- public:
-  ~MappedFile() { 
+public:
+  ~MappedFile() {
     unmap();
     close_fd();
   }
@@ -204,7 +206,7 @@ class MappedFile {
     }
   }
 
-  void reopen_fd(const std::string& path) {
+  void reopen_fd(const std::string &path) {
     close_fd();
     fd = open(path.c_str(), O_RDONLY);
     if (fd == -1) {
@@ -213,11 +215,10 @@ class MappedFile {
   }
 
   template <typename E>
-  MappedFile* slice(Context<E>& ctx, std::string name, 
-                    std::size_t start, std::size_t sz) {
-   if (start > size || sz > size - start)
-    return nullptr;
-    MappedFile* mf = new MappedFile;
+  MappedFile *slice(Context<E> &ctx, std::string name, std::size_t start, std::size_t sz) {
+    if (start > size || sz > size - start)
+      return nullptr;
+    MappedFile *mf = new MappedFile;
     mf->name = std::move(name);
     mf->data = data + start;
     mf->size = sz;
@@ -228,8 +229,8 @@ class MappedFile {
     return mf;
   }
 
-  std::string_view get_contents() { 
-    return std::string_view((char*)data, size); 
+  std::string_view get_contents() {
+    return std::string_view((char *)data, size);
   }
 
   std::size_t get_offset() const {
@@ -241,14 +242,14 @@ class MappedFile {
   }
 
   std::string name;
-  uint8_t* data = nullptr;
+  uint8_t *data = nullptr;
   std::size_t size = 0;
   bool given_fullpath = true;
   int fd = -1;
   bool owns_mapping = true;
 };
 
-MappedFile* open_file_impl(const std::string& path, std::string& error);
+MappedFile *open_file_impl(const std::string &path, std::string &error);
 
 template <typename E>
 MappedFile *open_file(Context<E> &ctx, std::string path) {
@@ -277,13 +278,11 @@ template <typename E>
 class OutputFile {
 public:
   // Creates parent directories automatically; all exports use this one entry point.
-  static std::unique_ptr<OutputFile<E>>
-  open(Context<E>& ctx, const fs::path& path, i64 filesize = 1 << 20, mode_t perm = 0666);
+  static std::unique_ptr<OutputFile<E>> open(Context<E> &ctx, const fs::path &path, i64 filesize = 1 << 20,
+                                             mode_t perm = 0666);
 
   explicit OutputFile(std::string path_, i64 fsize, mode_t perm_)
-      : path(std::move(path_)),
-        filesize(std::max<i64>(0, fsize)),
-        perm(perm_) {
+      : path(std::move(path_)), filesize(std::max<i64>(0, fsize)), perm(perm_) {
     if (filesize > 0) {
       storage = std::make_unique<u8[]>(static_cast<std::size_t>(filesize));
       buf = storage.get();
@@ -292,12 +291,13 @@ public:
 
   ~OutputFile() = default;
 
-  OutputFile(const OutputFile&) = delete;
-  OutputFile& operator=(const OutputFile&) = delete;
+  OutputFile(const OutputFile &) = delete;
+  OutputFile &operator=(const OutputFile &) = delete;
 
-  void close(Context<E>& ctx) {
-    if (closed) return;
-    FILE* fp = nullptr;
+  void close(Context<E> &ctx) {
+    if (closed)
+      return;
+    FILE *fp = nullptr;
 
     if (path == "-") {
       fp = stdout;
@@ -316,8 +316,7 @@ public:
 
     const i64 nwrite = std::max<i64>(0, std::min(used_size, filesize));
 
-    if (buf && nwrite > 0 && fwrite(buf, 1, static_cast<std::size_t>(nwrite), fp) !=
-                                 static_cast<std::size_t>(nwrite)) {
+    if (buf && nwrite > 0 && fwrite(buf, 1, static_cast<std::size_t>(nwrite), fp) != static_cast<std::size_t>(nwrite)) {
       Fatal(ctx) << "cannot write " << path << ": " << errno_string();
     }
 
@@ -326,7 +325,8 @@ public:
     }
 
     if (fp != stdout) {
-      if (fclose(fp) != 0) Fatal(ctx) << "cannot close " << path << ": " << errno_string();
+      if (fclose(fp) != 0)
+        Fatal(ctx) << "cannot close " << path << ": " << errno_string();
     } else {
       fflush(fp);
     }
@@ -354,12 +354,12 @@ public:
     }
   }
 
-  void write_bytes(const void* data, std::size_t n) {
+  void write_bytes(const void *data, std::size_t n) {
     if (!data || n == 0) {
       return;
     }
 
-    const auto* p = reinterpret_cast<const u8*>(data);
+    const auto *p = reinterpret_cast<const u8 *>(data);
 
     if (buf2.empty() && buf && n <= static_cast<std::size_t>(filesize - used_size)) {
       std::memcpy(buf + used_size, p, n);
@@ -393,7 +393,7 @@ public:
     write_line(value);
   }
 
-  u8* buf = nullptr;
+  u8 *buf = nullptr;
   std::vector<u8> buf2;
   std::string path;
   i64 filesize = 0;
@@ -405,10 +405,8 @@ private:
   bool closed = false;
 };
 
-
 template <typename E>
-std::string_view 
-save_string(Context<E> &ctx, const std::string &str) {
+std::string_view save_string(Context<E> &ctx, const std::string &str) {
   u8 *buf = new u8[str.size() + 1];
   memcpy(buf, str.data(), str.size());
   buf[str.size()] = '\0';
@@ -416,17 +414,15 @@ save_string(Context<E> &ctx, const std::string &str) {
   return {(char *)buf, str.size()};
 }
 
-template <typename E> 
-std::vector<std::string_view> 
-expand_response_files(Context<E>& ctx, char** argv);
+template <typename E>
+std::vector<std::string_view> expand_response_files(Context<E> &ctx, char **argv);
 
-template <typename E> 
-std::vector<std::string> 
-parse_nonpositional_args(Context<E>& ctx);
+template <typename E>
+std::vector<std::string> parse_nonpositional_args(Context<E> &ctx);
 
 template <typename E>
 int redo_main(std::string_view target, int argc, char **argv);
 
 template <typename E>
 int adptsysc_main(int argc, char **argv);
-}  // namespace adptsysc
+} // namespace adptsysc

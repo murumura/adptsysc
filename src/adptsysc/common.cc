@@ -1,18 +1,18 @@
-#include <adptsysc/common.hh>
-#include <adptsysc/arch.hh>
 #include <adptsysc/adptsysc.hh>
+#include <adptsysc/arch.hh>
+#include <adptsysc/common.hh>
+
 #include <linux/sysctl.h>
 #include <unistd.h>
 
 namespace adptsysc {
 
-
-static std::string_view fatal_mono = "adptsysc: fatal: ";
-static std::string_view fatal_color = "adptsysc: \033[0;1;31mfatal:\033[0m ";
-static std::string_view error_mono = "adptsysc: error: ";
-static std::string_view error_color = "adptsysc: \033[0;1;31merror:\033[0m ";
-static std::string_view warning_mono = "adptsysc: warning: ";
-static std::string_view warning_color = "adptsysc: \033[0;1;35mwarning:\033[0m ";
+static constexpr std::string_view fatal_mono = "adptsysc: fatal: ";
+static constexpr std::string_view fatal_color = "adptsysc: \033[0;1;31mfatal:\033[0m ";
+static constexpr std::string_view error_mono = "adptsysc: error: ";
+static constexpr std::string_view error_color = "adptsysc: \033[0;1;31merror:\033[0m ";
+static constexpr std::string_view warning_mono = "adptsysc: warning: ";
+static constexpr std::string_view warning_color = "adptsysc: \033[0;1;35mwarning:\033[0m ";
 
 template <typename E>
 Fatal<E>::Fatal(Context<E> &ctx) {
@@ -37,8 +37,9 @@ Error<E>::Error(Context<E> &ctx) {
 
 template <typename E>
 Warn<E>::Warn(Context<E> &ctx) {
-  if (ctx.arg.suppress_warnings)
+  if (ctx.arg.suppress_warnings) {
     return;
+  }
 
   out.emplace(std::cerr);
 
@@ -50,11 +51,9 @@ Warn<E>::Warn(Context<E> &ctx) {
   }
 }
 
-
 using E = ADPT_TARGET;
 template class Fatal<E>;
 template class Error<E>;
 template class Warn<E>;
 
-
-}  // namespace adptsysc
+} // namespace adptsysc

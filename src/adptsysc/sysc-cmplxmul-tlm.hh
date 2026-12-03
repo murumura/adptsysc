@@ -13,22 +13,19 @@ class ComplexMultiplierTLM : public sc_core::sc_module {
 public:
   tlm_utils::simple_target_socket<ComplexMultiplierTLM> targ_socket{"targ_socket"};
 
-  ComplexMultiplierTLM (
-    sc_core::sc_module_name name,
-    sc_core::sc_time latency = sc_core::sc_time(1, sc_core::SC_NS))
-    : sc_core::sc_module(name),
-      latency(latency) {
+  ComplexMultiplierTLM(sc_core::sc_module_name name, sc_core::sc_time latency = sc_core::sc_time(1, sc_core::SC_NS))
+      : sc_core::sc_module(name), latency(latency) {
     targ_socket.register_b_transport(this, &ComplexMultiplierTLM::b_transport);
   }
 
-  ComplexPlain<T> mul(const ComplexPlain<T>& a, const ComplexPlain<T>& b) const {
+  ComplexPlain<T> mul(const ComplexPlain<T> &a, const ComplexPlain<T> &b) const {
     return complex_multiply_plain(a, b);
   }
 
 private:
   sc_core::sc_time latency;
 
-  void b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay) {
+  void b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
     using Txn = ComplexMulTLMTrans<T>;
 
     trans.set_dmi_allowed(false);
@@ -48,14 +45,13 @@ private:
       return;
     }
 
-    if (trans.get_data_ptr() == nullptr ||
-        trans.get_data_length() != sizeof(Txn) ||
+    if (trans.get_data_ptr() == nullptr || trans.get_data_length() != sizeof(Txn) ||
         trans.get_streaming_width() < sizeof(Txn)) {
       trans.set_response_status(tlm::TLM_BURST_ERROR_RESPONSE);
       return;
     }
 
-    auto* txn = reinterpret_cast<Txn*>(trans.get_data_ptr());
+    auto *txn = reinterpret_cast<Txn *>(trans.get_data_ptr());
     txn->y = mul(txn->a, txn->b);
 
     delay += latency;

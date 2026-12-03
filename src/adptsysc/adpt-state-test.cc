@@ -23,7 +23,7 @@ protected:
     return result;
   }
 
-  void update(AdaptiveOptimizer<double>& optimizer, const Eigen::VectorXd& x, Eigen::VectorXd& weights) const {
+  void update(AdaptiveOptimizer<double> &optimizer, const Eigen::VectorXd &x, Eigen::VectorXd &weights) const {
     const double desired = 0.5 * x[0] - 0.25 * x[1] + 0.125 * x[2];
     AFStepState<double> state{x, desired};
     optimizer.step_update(state, weights);
@@ -66,43 +66,20 @@ TEST_P(AdaptiveInventoryTest, ResetReproducesFreshOptimizerState) {
   model->reset();
   weights.setZero();
   Eigen::VectorXd expected = weights;
-  for (const auto& x : data) {
+  for (const auto &x : data) {
     update(*model, x, weights);
     update(*fresh, x, expected);
     EXPECT_LT((weights - expected).norm(), 1e-12);
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(AllImplementedAlgorithms,
-                         AdaptiveInventoryTest,
-                         ::testing::Values("lms",
-                                           "leaky_lms",
-                                           "nlms",
-                                           "apa",
-                                           "sign_error",
-                                           "sign_data",
-                                           "sign_sign",
-                                           "dual_sign",
-                                           "power_of_two_error",
-                                           "quantized_lms",
-                                           "lms_newton",
-                                           "transform_domain",
-                                           "dft_lms",
-                                           "sliding_dct",
-                                           "sm_nlms",
-                                           "sm_apa",
-                                           "sm_puap",
-                                           "sm_bnlms",
-                                           "rls",
-                                           "rls_alt",
-                                           "quantized_rls",
-                                           "qr_rls",
-                                           "lattice_rls",
-                                           "normalized_lattice_rls",
-                                           "error_feedback_lattice_rls",
-                                           "apriori_lattice_rls",
-                                           "quantized_lattice_rls",
-                                           "fdaf"));
+INSTANTIATE_TEST_SUITE_P(AllImplementedAlgorithms, AdaptiveInventoryTest,
+                         ::testing::Values("lms", "leaky_lms", "nlms", "apa", "sign_error", "sign_data", "sign_sign",
+                                           "dual_sign", "power_of_two_error", "quantized_lms", "lms_newton",
+                                           "transform_domain", "dft_lms", "sliding_dct", "sm_nlms", "sm_apa", "sm_puap",
+                                           "sm_bnlms", "rls", "rls_alt", "quantized_rls", "qr_rls", "lattice_rls",
+                                           "normalized_lattice_rls", "error_feedback_lattice_rls",
+                                           "apriori_lattice_rls", "quantized_lattice_rls", "fdaf"));
 
 TEST(AdaptiveState, BernoulliPartialSelectorRestoresItsGeneratorPosition) {
   SMPUAPOptimizer<double> original({{"selector_mode", "random"}, {"P", 1}, {"max_update", 2}, {"seed", 99}});
@@ -170,7 +147,7 @@ TEST(AdaptiveState, RealFFTWrapperInjectionRemainsSourceCompatible) {
     int calls = 0;
     Eigen::FFT<double> fft_engine;
 
-    std::vector<std::complex<double>> fft(const Eigen::Ref<const Eigen::VectorXd>& input) {
+    std::vector<std::complex<double>> fft(const Eigen::Ref<const Eigen::VectorXd> &input) {
       ++calls;
       std::vector<std::complex<double>> result;
       std::vector<double> work(input.data(), input.data() + input.size());
@@ -178,7 +155,7 @@ TEST(AdaptiveState, RealFFTWrapperInjectionRemainsSourceCompatible) {
       return result;
     }
 
-    Eigen::VectorXcd ifft(const std::vector<std::complex<double>>& input) {
+    Eigen::VectorXcd ifft(const std::vector<std::complex<double>> &input) {
       std::vector<std::complex<double>> result;
       fft_engine.inv(result, input);
       return Eigen::Map<const Eigen::VectorXcd>(result.data(), result.size());
@@ -195,4 +172,12 @@ TEST(AdaptiveState, RealFFTWrapperInjectionRemainsSourceCompatible) {
   EXPECT_GT(backend->calls, 0);
   EXPECT_NEAR(output[0], 0.5, 1e-12);
   EXPECT_NEAR(output[1], 0.75, 1e-12);
+}
+
+TEST(AdaptiveState, QuantizerEqualityIncludesBothFormatFields) {
+  const AdaptiveQuantizer<double> original(16, 12);
+  EXPECT_TRUE(original == AdaptiveQuantizer<double>(16, 12));
+  EXPECT_FALSE(original != AdaptiveQuantizer<double>(16, 12));
+  EXPECT_TRUE(original != AdaptiveQuantizer<double>(17, 12));
+  EXPECT_TRUE(original != AdaptiveQuantizer<double>(16, 11));
 }

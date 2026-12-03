@@ -31,7 +31,7 @@ public:
   tlm_utils::simple_initiator_socket<SyscMemoryTLMInitiator> init_socket;
   bool pass = true;
 
-  SyscMemoryTLMInitiator(sc_core::sc_module_name name, Context<E>& ctx) : sc_module(name), ctx(ctx) {
+  SyscMemoryTLMInitiator(sc_core::sc_module_name name, Context<E> &ctx) : sc_module(name), ctx(ctx) {
     SC_THREAD(run);
   }
 
@@ -44,7 +44,7 @@ public:
 
       tr.set_command(tlm::TLM_WRITE_COMMAND);
       tr.set_address(idx * sizeof(T));
-      tr.set_data_ptr(reinterpret_cast<unsigned char*>(&value));
+      tr.set_data_ptr(reinterpret_cast<unsigned char *>(&value));
       tr.set_data_length(sizeof(T));
       tr.set_streaming_width(sizeof(T));
       tr.set_byte_enable_ptr(nullptr);
@@ -70,7 +70,7 @@ public:
 
       tr.set_command(tlm::TLM_READ_COMMAND);
       tr.set_address(idx * sizeof(T));
-      tr.set_data_ptr(reinterpret_cast<unsigned char*>(&value));
+      tr.set_data_ptr(reinterpret_cast<unsigned char *>(&value));
       tr.set_data_length(sizeof(T));
       tr.set_streaming_width(sizeof(T));
       tr.set_byte_enable_ptr(nullptr);
@@ -95,9 +95,7 @@ public:
 
       if (got != expected) {
         std::ostringstream oss;
-        oss << "Mismatch at idx=" << idx
-            << " got=" << got
-            << " expected=" << expected;
+        oss << "Mismatch at idx=" << idx << " got=" << got << " expected=" << expected;
         SC_REPORT_WARNING("TLM", oss.str().c_str());
         pass = false;
       }
@@ -137,49 +135,43 @@ public:
     write_trans(last_idx, static_cast<T>(1234));
     read_trans(last_idx, static_cast<T>(1234));
 
-    Out(ctx) << sc_core::sc_time_stamp() << " SyscMemory TLM testbench done, pass="
-             << (pass ? "true" : "false") << '\n';
+    Out(ctx) << sc_core::sc_time_stamp() << " SyscMemory TLM testbench done, pass=" << (pass ? "true" : "false")
+             << '\n';
 
     sc_core::sc_stop();
   }
 
 private:
-  Context<E>& ctx;
+  Context<E> &ctx;
 };
 
-
 template <typename E>
-std::unique_ptr<SyscMemory<E>> 
-SyscMemory<E>::create(Context<E> &ctx, 
-                      sc_core::sc_module_name name,
-                      std::size_t size, T* initptr) {
+std::unique_ptr<SyscMemory<E>> SyscMemory<E>::create(Context<E> &ctx, sc_core::sc_module_name name, std::size_t size,
+                                                     T *initptr) {
   return std::unique_ptr<SyscMemory<E>>(new SyscMemory<E>(name, ctx, size, initptr));
 }
 
 template <typename E>
-SyscMemory<E>::SyscMemory(sc_core::sc_module_name name, Context<E> &ctx, 
-                          const std::size_t size, T* initptr) 
-                          : sc_module(name), targ_socket("targ_socket"), 
-                            mem_size(size), is_init(false) {
+SyscMemory<E>::SyscMemory(sc_core::sc_module_name name, Context<E> &ctx, const std::size_t size, T *initptr)
+    : sc_module(name), targ_socket("targ_socket"), mem_size(size), is_init(false) {
   targ_socket.register_b_transport(this, &SyscMemory::b_transport);
   targ_socket.register_get_direct_mem_ptr(this, &SyscMemory::get_direct_mem_ptr);
   targ_socket.register_transport_dbg(this, &SyscMemory::transport_dbg);
-  
+
   // Configure latencies if this arch supports it
   if constexpr (support_rdwr_delay<E>) {
     int rddly_cycls = std::max(0, ctx.arg.mem_rddly_cycls);
     int wrdly_cycls = std::max(0, ctx.arg.mem_wrdly_cycls);
     sc_core::sc_time tclk = sc_core::sc_time(10, sc_core::SC_NS);
-    this->read_delay  = rddly_cycls * tclk;
+    this->read_delay = rddly_cycls * tclk;
     this->write_delay = wrdly_cycls * tclk;
   } else {
-    read_delay  = sc_core::SC_ZERO_TIME;
+    read_delay = sc_core::SC_ZERO_TIME;
     write_delay = sc_core::SC_ZERO_TIME;
   }
   if (ctx.arg.verbose) {
-    Out(ctx) << "Memory " << this->name()
-             << " read_delay="  << this->read_delay
-             << " write_delay=" << this->write_delay << "\n";
+    Out(ctx) << "Memory " << this->name() << " read_delay=" << this->read_delay << " write_delay=" << this->write_delay
+             << "\n";
   }
 
   if (size > 0) {
@@ -192,7 +184,7 @@ SyscMemory<E>::SyscMemory(sc_core::sc_module_name name, Context<E> &ctx,
 }
 
 template <typename E>
-bool SyscMemory<E>::run_testbench(Context<E>& ctx) {
+bool SyscMemory<E>::run_testbench(Context<E> &ctx) {
   auto mem = SyscMemory<E>::create(ctx, "mem", 128);
 
   if (!ctx.arg.input.empty()) {
@@ -229,7 +221,7 @@ void SyscMemory<E>::allocate(std::size_t size) {
 }
 
 template <typename E>
-void SyscMemory<E>::allocate(const std::shared_ptr<ParametricObject<T>>& target) {
+void SyscMemory<E>::allocate(const std::shared_ptr<ParametricObject<T>> &target) {
   allocate(static_cast<std::size_t>(target->n_params()));
 }
 
@@ -238,7 +230,7 @@ void SyscMemory<E>::mem_reset(Context<E> &ctx) {
   if (is_init) {
     std::fill(mem_data.get(), mem_data.get() + mem_size, T{});
     if (ctx.arg.verbose) {
-      Out(ctx) <<  "Reset memory: " << name();
+      Out(ctx) << "Reset memory: " << name();
     }
   }
 }
@@ -248,15 +240,12 @@ json SyscMemory<E>::serialize(Context<E> &ctx) const {
   if (ctx.arg.verbose) {
     Out(ctx) << "Serializing memory: " << name();
   }
-  
-  return {
-    {"size", mem_size},
-    {"data", std::vector<T>(mem_data.get(), mem_data.get() + mem_size)}
-  };
+
+  return {{"size", mem_size}, {"data", std::vector<T>(mem_data.get(), mem_data.get() + mem_size)}};
 }
 
 template <typename E>
-void SyscMemory<E>::deserialize(Context<E> &ctx, const json& data) {
+void SyscMemory<E>::deserialize(Context<E> &ctx, const json &data) {
   if (data.contains("size") && data.contains("data")) {
     auto new_size = data["size"].get<std::size_t>();
     auto vec = data["data"].get<std::vector<T>>();
@@ -267,7 +256,7 @@ void SyscMemory<E>::deserialize(Context<E> &ctx, const json& data) {
 
     allocate(new_size);
     std::copy(vec.begin(), vec.end(), mem_data.get());
-    
+
     if (ctx.arg.verbose) {
       Out(ctx) << "Deserialized memory: " << name() << " size=" << new_size;
     }
@@ -275,14 +264,15 @@ void SyscMemory<E>::deserialize(Context<E> &ctx, const json& data) {
 }
 
 template <typename E>
-void
-SyscMemory<E>::load_from_file(Context<E>& ctx) {
-  if (ctx.arg.input.empty()) Fatal(ctx) << "Cannot load memory: input path is empty";
+void SyscMemory<E>::load_from_file(Context<E> &ctx) {
+  if (ctx.arg.input.empty())
+    Fatal(ctx) << "Cannot load memory: input path is empty";
 
   // Fixed-point evaluation uses one Q-format hexadecimal word per line, matching $readmemh.
   if (ctx.arg.fixedpoint_eval) {
     std::ifstream input(ctx.arg.input);
-    if (!input) Fatal(ctx) << "Cannot open memory image: " << ctx.arg.input;
+    if (!input)
+      Fatal(ctx) << "Cannot open memory image: " << ctx.arg.input;
 
     std::vector<T> values;
     values.reserve(mem_size);
@@ -291,11 +281,14 @@ SyscMemory<E>::load_from_file(Context<E>& ctx) {
     while (std::getline(input, line)) {
       ++line_number;
       line = strip_space(std::move(line));
-      if (line.empty()) continue;
+      if (line.empty())
+        continue;
 
       const std::string word = line.starts_with("0x") || line.starts_with("0X") ? line.substr(2) : line;
       const bool is_hex_word = !word.empty() && word.size() <= (E::fx_word_bits + 3) / 4 &&
-        std::all_of(word.begin(), word.end(), [](unsigned char c) { return std::isxdigit(c) != 0; });
+                               std::all_of(word.begin(), word.end(), [](unsigned char c) {
+                                 return std::isxdigit(c) != 0;
+                               });
       if (!is_hex_word || values.size() >= mem_size) {
         Fatal(ctx) << "Invalid or extra hex memory word at " << ctx.arg.input << ':' << line_number;
       }
@@ -305,7 +298,8 @@ SyscMemory<E>::load_from_file(Context<E>& ctx) {
       Fatal(ctx) << "Memory image must contain exactly " << mem_size << " hex words: " << ctx.arg.input;
     }
     std::copy(values.begin(), values.end(), mem_data.get());
-    if (ctx.arg.verbose) Out(ctx) << "Loaded " << mem_size << " fixed-point hex words from " << ctx.arg.input;
+    if (ctx.arg.verbose)
+      Out(ctx) << "Loaded " << mem_size << " fixed-point hex words from " << ctx.arg.input;
     return;
   }
 
@@ -316,18 +310,22 @@ SyscMemory<E>::load_from_file(Context<E>& ctx) {
       Fatal(ctx) << "Memory image byte count exceeds supported size";
     }
     const i64 nbytes = static_cast<i64>(mem_size * sizeof(T));
-    MappedFile* file = open_file(ctx, ctx.arg.input);
-    if (!file) Fatal(ctx) << "Cannot open memory image: " << ctx.arg.input;
-    if (file->size != nbytes) Fatal(ctx) << "Raw memory image size mismatch: expected " << nbytes << " bytes";
-    if (nbytes > 0) std::memcpy(mem_data.get(), file->data, static_cast<std::size_t>(nbytes));
-    if (ctx.arg.verbose) Out(ctx) << "Loaded " << mem_size << " raw elements from " << ctx.arg.input;
+    MappedFile *file = open_file(ctx, ctx.arg.input);
+    if (!file)
+      Fatal(ctx) << "Cannot open memory image: " << ctx.arg.input;
+    if (file->size != nbytes)
+      Fatal(ctx) << "Raw memory image size mismatch: expected " << nbytes << " bytes";
+    if (nbytes > 0)
+      std::memcpy(mem_data.get(), file->data, static_cast<std::size_t>(nbytes));
+    if (ctx.arg.verbose)
+      Out(ctx) << "Loaded " << mem_size << " raw elements from " << ctx.arg.input;
   }
 }
 
 template <typename E>
-void
-SyscMemory<E>::save_to_file(Context<E>& ctx) {
-  if (ctx.arg.output.empty()) Fatal(ctx) << "Cannot save memory: output path is empty";
+void SyscMemory<E>::save_to_file(Context<E> &ctx) {
+  if (ctx.arg.output.empty())
+    Fatal(ctx) << "Cannot save memory: output path is empty";
 
   if (ctx.arg.fixedpoint_eval) {
     auto output = OutputFile<E>::open(ctx, ctx.arg.output);
@@ -335,7 +333,8 @@ SyscMemory<E>::save_to_file(Context<E>& ctx) {
       output->write_line(archval_to_syscfx_hexword<E>(mem_data[i]));
     }
     output->close(ctx);
-    if (ctx.arg.verbose) Out(ctx) << "Saved " << mem_size << " fixed-point hex words to " << ctx.arg.output;
+    if (ctx.arg.verbose)
+      Out(ctx) << "Saved " << mem_size << " fixed-point hex words to " << ctx.arg.output;
     return;
   }
 
@@ -347,36 +346,34 @@ SyscMemory<E>::save_to_file(Context<E>& ctx) {
     }
     const i64 nbytes = static_cast<i64>(mem_size * sizeof(T));
     auto output = OutputFile<E>::open(ctx, ctx.arg.output, nbytes);
-    if (nbytes > 0) output->write_bytes(mem_data.get(), static_cast<std::size_t>(nbytes));
+    if (nbytes > 0)
+      output->write_bytes(mem_data.get(), static_cast<std::size_t>(nbytes));
     output->close(ctx);
-    if (ctx.arg.verbose) Out(ctx) << "Saved " << mem_size << " raw elements to " << ctx.arg.output;
+    if (ctx.arg.verbose)
+      Out(ctx) << "Saved " << mem_size << " raw elements to " << ctx.arg.output;
   }
 }
 
 template <typename E>
 json SyscMemory<E>::get_hyperparams() const {
-  return {
-    {"otype", "Memory"}, 
-    {"size", mem_size},
-    {"data_type", typeid(T).name()}
-  };
+  return {{"otype", "Memory"}, {"size", mem_size}, {"data_type", typeid(T).name()}};
 }
 
-  // Mutable configuration
+// Mutable configuration
 template <typename E>
-void SyscMemory<E>::update_hyperparams(const json& params) {
+void SyscMemory<E>::update_hyperparams(const json &params) {
   if (params.contains("size")) {
     allocate(params["size"].get<std::size_t>());
   }
 }
 
 template <typename E>
-void SyscMemory<E>::dump_memory(Context<E> &ctx, const std::string& desc) const {
-  if (!ctx.arg.verbose) return;
-  
-  Out(ctx) << "Memory Dump " << (desc.empty() ? "" : "(" + desc + ")") 
-           << ": size=" << mem_size << "\n";
-  
+void SyscMemory<E>::dump_memory(Context<E> &ctx, const std::string &desc) const {
+  if (!ctx.arg.verbose)
+    return;
+
+  Out(ctx) << "Memory Dump " << (desc.empty() ? "" : "(" + desc + ")") << ": size=" << mem_size << "\n";
+
   std::size_t limit = std::min(mem_size, static_cast<std::size_t>(16));
   for (std::size_t i = 0; i < limit; ++i) {
     Out(ctx) << " i= [" << i << "] = " << mem_data[i];
@@ -384,20 +381,19 @@ void SyscMemory<E>::dump_memory(Context<E> &ctx, const std::string& desc) const 
       Out(ctx) << " (0x" << std::hex << static_cast<uint64_t>(mem_data[i]) << std::dec << ")";
     }
   }
-  
+
   if (mem_size > limit) {
     Out(ctx) << "  ... and " << (mem_size - limit) << " more elements";
   }
 }
 
 template <typename E>
-void SyscMemory<E>::b_transport(tlm::tlm_generic_payload& trans,
-                                sc_core::sc_time& delay) {
+void SyscMemory<E>::b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
   const auto cmd = trans.get_command();
   const std::size_t addr = static_cast<std::size_t>(trans.get_address());
   const std::size_t len = static_cast<std::size_t>(trans.get_data_length());
   const std::size_t total = mem_size * sizeof(T);
-  u8* ptr = trans.get_data_ptr();
+  u8 *ptr = trans.get_data_ptr();
 
   trans.set_dmi_allowed(false);
 
@@ -406,8 +402,7 @@ void SyscMemory<E>::b_transport(tlm::tlm_generic_payload& trans,
     return;
   }
 
-  if (cmd != tlm::TLM_READ_COMMAND &&
-      cmd != tlm::TLM_WRITE_COMMAND) {
+  if (cmd != tlm::TLM_READ_COMMAND && cmd != tlm::TLM_WRITE_COMMAND) {
     trans.set_response_status(tlm::TLM_COMMAND_ERROR_RESPONSE);
     return;
   }
@@ -423,13 +418,12 @@ void SyscMemory<E>::b_transport(tlm::tlm_generic_payload& trans,
   }
 
   // Written this way to avoid overflow in addr + len.
-  if (addr > total || len > total - addr ||
-      addr % sizeof(T) != 0 || len % sizeof(T) != 0) {
+  if (addr > total || len > total - addr || addr % sizeof(T) != 0 || len % sizeof(T) != 0) {
     trans.set_response_status(tlm::TLM_ADDRESS_ERROR_RESPONSE);
     return;
   }
 
-  u8* base = reinterpret_cast<u8*>(mem_data.get()) + addr;
+  u8 *base = reinterpret_cast<u8 *>(mem_data.get()) + addr;
 
   if (cmd == tlm::TLM_READ_COMMAND) {
     std::memcpy(ptr, base, len);
@@ -443,29 +437,25 @@ void SyscMemory<E>::b_transport(tlm::tlm_generic_payload& trans,
 }
 
 template <typename E>
-bool SyscMemory<E>::get_direct_mem_ptr(
-    tlm::tlm_generic_payload& trans,
-    tlm::tlm_dmi& dmi_data) {
+bool SyscMemory<E>::get_direct_mem_ptr(tlm::tlm_generic_payload &trans, tlm::tlm_dmi &dmi_data) {
   if (!is_init || !mem_data || mem_size == 0) {
     return false;
   }
 
-  const std::size_t addr =
-      static_cast<std::size_t>(trans.get_address());
+  const std::size_t addr = static_cast<std::size_t>(trans.get_address());
   if (addr % sizeof(T) != 0) {
-      SC_REPORT_ERROR(name(), "DMI request with unaligned address");
-      return false;
+    SC_REPORT_ERROR(name(), "DMI request with unaligned address");
+    return false;
   }
 
   if (addr >= mem_size * sizeof(T)) {
     std::ostringstream msg;
-    msg << "DMI request out of range (addr=0x" << std::hex << addr 
-        << ", max=0x" << (mem_size * sizeof(T) - 1) << ")";
+    msg << "DMI request out of range (addr=0x" << std::hex << addr << ", max=0x" << (mem_size * sizeof(T) - 1) << ")";
     SC_REPORT_WARNING(name(), msg.str().c_str());
     return false;
   }
 
-  dmi_data.set_dmi_ptr(reinterpret_cast<u8*>(mem_data.get()));
+  dmi_data.set_dmi_ptr(reinterpret_cast<u8 *>(mem_data.get()));
   dmi_data.set_start_address(0);
   dmi_data.set_end_address(mem_size * sizeof(T) - 1);
   dmi_data.allow_read_write();
@@ -476,20 +466,19 @@ bool SyscMemory<E>::get_direct_mem_ptr(
 }
 
 template <typename E>
-unsigned int SyscMemory<E>::transport_dbg(tlm::tlm_generic_payload& trans) {
+unsigned int SyscMemory<E>::transport_dbg(tlm::tlm_generic_payload &trans) {
   const auto cmd = trans.get_command();
   const std::size_t addr = static_cast<std::size_t>(trans.get_address());
   const std::size_t len = static_cast<std::size_t>(trans.get_data_length());
   const std::size_t total = mem_size * sizeof(T);
-  u8* ptr = trans.get_data_ptr();
+  u8 *ptr = trans.get_data_ptr();
 
   if (!is_init || !mem_data) {
     trans.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
     return 0;
   }
 
-  if (cmd != tlm::TLM_READ_COMMAND &&
-      cmd != tlm::TLM_WRITE_COMMAND) {
+  if (cmd != tlm::TLM_READ_COMMAND && cmd != tlm::TLM_WRITE_COMMAND) {
     trans.set_response_status(tlm::TLM_COMMAND_ERROR_RESPONSE);
     return 0;
   }
@@ -510,7 +499,7 @@ unsigned int SyscMemory<E>::transport_dbg(tlm::tlm_generic_payload& trans) {
   }
 
   const std::size_t nbytes = std::min(len, total - addr);
-  u8* base = reinterpret_cast<u8*>(mem_data.get()) + addr;
+  u8 *base = reinterpret_cast<u8 *>(mem_data.get()) + addr;
 
   if (cmd == tlm::TLM_READ_COMMAND) {
     std::memcpy(ptr, base, nbytes);
@@ -520,17 +509,16 @@ unsigned int SyscMemory<E>::transport_dbg(tlm::tlm_generic_payload& trans) {
 
   trans.set_dmi_allowed(false);
   trans.set_response_status(tlm::TLM_OK_RESPONSE);
-  return static_cast<unsigned int>(std::min<std::size_t>(
-      nbytes, std::numeric_limits<unsigned int>::max()));
+  return static_cast<unsigned int>(std::min<std::size_t>(nbytes, std::numeric_limits<unsigned int>::max()));
 }
 
-template bool SyscMemory<E>::run_testbench(Context<E>&);
+template bool SyscMemory<E>::run_testbench(Context<E> &);
 
-template std::unique_ptr<SyscMemory<E>> 
-SyscMemory<E>::create(Context<E>&, sc_core::sc_module_name, std::size_t, typename E::Eval_T*);
+template std::unique_ptr<SyscMemory<E>> SyscMemory<E>::create(Context<E> &, sc_core::sc_module_name, std::size_t,
+                                                              typename E::Eval_T *);
 
 template class SyscMemory<E>;
 
-}  // namespace adptsysc
+} // namespace adptsysc
 
 #endif

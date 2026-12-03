@@ -5,7 +5,7 @@ namespace adptsysc {
 
 template <typename T>
 class SharedQueue {
- public:
+public:
   bool empty() const {
     std::lock_guard lock{mutex};
     return queue.empty();
@@ -48,10 +48,10 @@ class SharedQueue {
     return result;
   }
 
- private:
+private:
   std::deque<T> queue;
   mutable std::mutex mutex;
   std::condition_variable condvar;
 };
 
-}  // namespace adptsysc
+} // namespace adptsysc

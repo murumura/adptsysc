@@ -18,21 +18,23 @@ namespace adptsysc {
 // Indices here are local to a stage's accepted data, not a wall-clock counter.
 struct R2SdfSchedule {
   static unsigned nstages(std::size_t size) {
-    if (size < 2 || !std::has_single_bit(size)) {
+    if (size < 2 || !is_pow2(size)) {
       throw std::invalid_argument("FFT size must be a power of two >= 2");
     }
-    return static_cast<unsigned>(std::bit_width(size) - 1);
+    return ceil_log2(size);
   }
 
   static std::size_t span(std::size_t size, unsigned stage, FFTFlowMode mode) {
     const unsigned m = nstages(size);
-    if (stage >= m) throw std::out_of_range("FFT stage index");
+    if (stage >= m)
+      throw std::out_of_range("FFT stage index");
     return std::size_t{1} << (mode == FFTFlowMode::DIT ? stage + 1 : m - stage);
   }
 
   static int twiddle_slot(std::size_t size, unsigned stage, FFTFlowMode mode) {
     const unsigned m = nstages(size);
-    if (stage >= m) return -1;
+    if (stage >= m)
+      return -1;
     return mode == FFTFlowMode::DIT ? (stage == 0 ? -1 : static_cast<int>(stage - 1))
                                     : (stage + 1 == m ? -1 : static_cast<int>(stage));
   }
@@ -59,10 +61,14 @@ struct R2SdfSchedule {
   // into a negative LSB under SC_TRN.
   static std::complex<double> twiddle(std::size_t size, std::size_t k) {
     k %= size;
-    if (k == 0) return {1, 0};
-    if (k == size / 2) return {-1, 0};
-    if (size >= 4 && k == size / 4) return {0, -1};
-    if (size >= 4 && k == 3 * (size / 4)) return {0, 1};
+    if (k == 0)
+      return {1, 0};
+    if (k == size / 2)
+      return {-1, 0};
+    if (size >= 4 && k == size / 4)
+      return {0, -1};
+    if (size >= 4 && k == 3 * (size / 4))
+      return {0, 1};
     const double angle = -2 * std::numbers::pi * static_cast<double>(k) / static_cast<double>(size);
     return {std::cos(angle), std::sin(angle)};
   }
@@ -70,7 +76,7 @@ struct R2SdfSchedule {
 
 struct FFTFixedFormat {
   int word_bits = 16;
-  int integer_bits = 12;  // Includes the sign bit.
+  int integer_bits = 12; // Includes the sign bit.
 
   void validate() const {
     if (word_bits < 2 || word_bits > 256 || integer_bits < 1 || integer_bits > word_bits) {
@@ -80,9 +86,9 @@ struct FFTFixedFormat {
 
   json describe() const {
     return {
-      {"word_bits", word_bits},
-      {"integer_bits", integer_bits},
-      {"fraction_bits", word_bits - integer_bits},
+        {"word_bits", word_bits},
+        {"integer_bits", integer_bits},
+        {"fraction_bits", word_bits - integer_bits},
     };
   }
 };
@@ -97,10 +103,11 @@ struct FFTNodeStats {
   double max_abs_after = 0;
   double sum_error_squared = 0;
 
-  void observe(const sc_dt::sc_fxval& before, const sc_dt::sc_fxval& after, bool quat = false, bool ovfl = false) {
+  void observe(const sc_dt::sc_fxval &before, const sc_dt::sc_fxval &after, bool quat = false, bool ovfl = false) {
     const double x = before.to_double();
     const double y = after.to_double();
-    if (components == 0) min_before = max_before = x;
+    if (components == 0)
+      min_before = max_before = x;
     ++components;
     quantized += quat;
     overflow += ovfl;
@@ -113,14 +120,10 @@ struct FFTNodeStats {
 
   json describe() const {
     return {
-      {"components", components},
-      {"quantized", quantized},
-      {"overflow", overflow},
-      {"min_before", min_before},
-      {"max_before", max_before},
-      {"max_abs_before", max_abs_before},
-      {"max_abs_after", max_abs_after},
-      {"local_mse", components ? sum_error_squared / components : 0.0},
+        {"components", components},       {"quantized", quantized},
+        {"overflow", overflow},           {"min_before", min_before},
+        {"max_before", max_before},       {"max_abs_before", max_abs_before},
+        {"max_abs_after", max_abs_after}, {"local_mse", components ? sum_error_squared / components : 0.0},
     };
   }
 };
@@ -134,22 +137,18 @@ public:
   static_assert(E::fx_signed, "FFT fixed arithmetic currently supports signed two's-complement data");
   using Value = sc_dt::sc_fxval;
   using Cx = ComplexPlain<Value>;
+
   struct Pair {
     Cx y0;
     Cx y1;
   };
 
   explicit FFTFixedArithmetic(std::size_t size)
-      : size(size),
-        formats(R2SdfSchedule::nstages(size), input_format()),
-        shifts(formats.size(), 0),
-        stage_stats(formats.size()),
-        product_stats(formats.size()),
-        butterfly_stats(formats.size()) {
+      : size(size), formats(R2SdfSchedule::nstages(size), input_format()), shifts(formats.size(), 0),
+        stage_stats(formats.size()), product_stats(formats.size()), butterfly_stats(formats.size()) {
     const typename E::Fxpt_T prototype{};
     input_format().validate();
-    if (prototype.wl() != E::fx_word_bits ||
-        prototype.iwl() != E::fx_integer_bits ||
+    if (prototype.wl() != E::fx_word_bits || prototype.iwl() != E::fx_integer_bits ||
         E::fx_frac_bits != E::fx_word_bits - E::fx_integer_bits) {
       throw std::invalid_argument("FFT architecture fx_* metadata must match Fxpt_T");
     }
@@ -158,11 +157,11 @@ public:
     twiddle_format = input_format();
   }
 
-  static FFTFixedFormat input_format() { 
-    return {E::fx_word_bits, E::fx_integer_bits}; 
+  static FFTFixedFormat input_format() {
+    return {E::fx_word_bits, E::fx_integer_bits};
   }
 
-  void configure(const json& j) {
+  void configure(const json &j) {
     // Validate the whole candidate before committing any runtime change.
     auto next = *this;
 
@@ -174,22 +173,22 @@ public:
     }
 
     if (j.contains("stages")) {
-      const auto& a = j.at("stages");
+      const auto &a = j.at("stages");
       if (!a.is_array() || a.size() != formats.size()) {
         throw std::invalid_argument("one FFT format per stage required");
       }
       for (std::size_t p = 0; p < a.size(); ++p) {
         next.formats[p] = {
-          a[p].at("word_bits").template get<int>(),
-          a[p].at("integer_bits").template get<int>(),
+            a[p].at("word_bits").template get<int>(),
+            a[p].at("integer_bits").template get<int>(),
         };
       }
     }
 
     if (j.contains("twiddle")) {
       next.twiddle_format = {
-        j.at("twiddle").at("word_bits").template get<int>(),
-        j.at("twiddle").at("integer_bits").template get<int>(),
+          j.at("twiddle").at("word_bits").template get<int>(),
+          j.at("twiddle").at("integer_bits").template get<int>(),
       };
     }
 
@@ -199,26 +198,34 @@ public:
 
     if (j.contains("rounding")) {
       const auto s = j.at("rounding").template get<std::string>();
-      if (s == "trn") next.qmode = sc_dt::SC_TRN;
-      else if (s == "rnd_conv") next.qmode = sc_dt::SC_RND_CONV;
-      else throw std::invalid_argument("FFT rounding must be trn or rnd_conv");
+      if (s == "trn")
+        next.qmode = sc_dt::SC_TRN;
+      else if (s == "rnd_conv")
+        next.qmode = sc_dt::SC_RND_CONV;
+      else
+        throw std::invalid_argument("FFT rounding must be trn or rnd_conv");
     }
 
     if (j.contains("overflow")) {
       const auto s = j.at("overflow").template get<std::string>();
-      if (s == "wrap") next.omode = sc_dt::SC_WRAP;
-      else if (s == "sat") next.omode = sc_dt::SC_SAT;
-      else throw std::invalid_argument("FFT overflow must be wrap or sat");
+      if (s == "wrap")
+        next.omode = sc_dt::SC_WRAP;
+      else if (s == "sat")
+        next.omode = sc_dt::SC_SAT;
+      else
+        throw std::invalid_argument("FFT overflow must be wrap or sat");
     }
 
-    for (const auto& f : next.formats) f.validate();
+    for (const auto &f : next.formats)
+      f.validate();
     next.twiddle_format.validate();
 
     if (next.twiddle_format.integer_bits < 2) {
       throw std::invalid_argument("twiddle format must represent both +1 and -1");
     }
-    if (next.shifts.size() != formats.size() ||
-        std::any_of(next.shifts.begin(), next.shifts.end(), [](auto n) { return n > 31; })) {
+    if (next.shifts.size() != formats.size() || std::any_of(next.shifts.begin(), next.shifts.end(), [](auto n) {
+          return n > 31;
+        })) {
       throw std::invalid_argument("FFT shift schedule needs one value in [0,31] per stage");
     }
 
@@ -228,13 +235,14 @@ public:
 
   json configuration() const {
     json stages = json::array();
-    for (const auto& f : formats) stages.push_back(f.describe());
+    for (const auto &f : formats)
+      stages.push_back(f.describe());
     return {
-      {"stages", stages},
-      {"twiddle", twiddle_format.describe()},
-      {"fft_stage_shifts", shifts},
-      {"rounding", qmode == sc_dt::SC_RND_CONV ? "rnd_conv" : "trn"},
-      {"overflow", omode == sc_dt::SC_SAT ? "sat" : "wrap"},
+        {"stages", stages},
+        {"twiddle", twiddle_format.describe()},
+        {"fft_stage_shifts", shifts},
+        {"rounding", qmode == sc_dt::SC_RND_CONV ? "rnd_conv" : "trn"},
+        {"overflow", omode == sc_dt::SC_SAT ? "sat" : "wrap"},
     };
   }
 
@@ -246,8 +254,8 @@ public:
     std::fill(butterfly_stats.begin(), butterfly_stats.end(), FFTNodeStats{});
   }
 
-  Cx input(const Cx& x) { 
-    return quantize(x, input_format(), input_stats, true); 
+  Cx input(const Cx &x) {
+    return quantize(x, input_format(), input_stats, true);
   }
 
   Cx twiddle(std::size_t k) const {
@@ -270,8 +278,8 @@ public:
   }
 
   template <typename Multiply>
-  Pair butterfly(const Cx& a, const Cx& b, Cx w, bool use_twiddle, bool dit, bool inverse,
-                 unsigned stage, unsigned right_shift, Multiply&& multiply) {
+  Pair butterfly(const Cx &a, const Cx &b, Cx w, bool use_twiddle, bool dit, bool inverse, unsigned stage,
+                 unsigned right_shift, Multiply &&multiply) {
     if (inverse) {
       // Conjugate in wide precision, then multiply.
       w.im = -w.im;
@@ -280,12 +288,14 @@ public:
     Pair raw;
 
     if (dit) {
-      if (use_twiddle) t = multiply(b, w);
+      if (use_twiddle)
+        t = multiply(b, w);
       observe(product_stats.at(stage), t);
       raw = {{a.re + t.re, a.im + t.im}, {a.re - t.re, a.im - t.im}};
     } else {
       raw = {{a.re + b.re, a.im + b.im}, {a.re - b.re, a.im - b.im}};
-      if (use_twiddle) raw.y1 = multiply(raw.y1, w);
+      if (use_twiddle)
+        raw.y1 = multiply(raw.y1, w);
       observe(product_stats.at(stage), raw.y1);
     }
 
@@ -299,8 +309,8 @@ public:
 
     // Scaling happens before the first narrow stage assignment.
     return {
-      quantize(raw.y0, formats.at(stage), stage_stats.at(stage)),
-      quantize(raw.y1, formats.at(stage), stage_stats.at(stage)),
+        quantize(raw.y0, formats.at(stage), stage_stats.at(stage)),
+        quantize(raw.y1, formats.at(stage), stage_stats.at(stage)),
     };
   }
 
@@ -308,19 +318,19 @@ public:
     json stages = json::array();
     for (std::size_t p = 0; p < formats.size(); ++p) {
       stages.push_back({
-        {"stage", p},
-        {"format", formats[p].describe()},
-        {"unscaled", butterfly_stats[p].describe()},
-        {"product", product_stats[p].describe()},
-        {"stored", stage_stats[p].describe()},
+          {"stage", p},
+          {"format", formats[p].describe()},
+          {"unscaled", butterfly_stats[p].describe()},
+          {"product", product_stats[p].describe()},
+          {"stored", stage_stats[p].describe()},
       });
     }
     return {
-      {"fft_size", size},
-      {"input", input_stats.describe()},
-      {"stages", stages},
-      {"output", output_stats.describe()},
-      {"configuration", configuration()},
+        {"fft_size", size},
+        {"input", input_stats.describe()},
+        {"stages", stages},
+        {"output", output_stats.describe()},
+        {"configuration", configuration()},
     };
   }
 
@@ -349,17 +359,18 @@ public:
       const double before = std::ldexp(gain * magnitude, -static_cast<int>(shift(p, inverse, distributed)));
       const auto f = formats[p];
       const double quantum = std::ldexp(1.0, f.integer_bits - f.word_bits);
-      const int integer_bits = before == 0 ? 1 : std::max(1, static_cast<int>(std::ceil(std::log2(before + quantum))) + 1);
+      const int integer_bits =
+          before == 0 ? 1 : std::max(1, static_cast<int>(std::ceil(std::log2(before + quantum))) + 1);
       const double limit = std::ldexp(1.0, f.integer_bits - 1) - quantum;
 
       stages.push_back({
-        {"stage", p},
-        {"quantized_twiddle_norm_bound", rho},
-        {"magnitude_before_cast_bound", before},
-        {"sufficient_integer_bits", integer_bits},
-        {"fraction_bits", f.word_bits - f.integer_bits},
-        {"sufficient_word_bits", integer_bits + f.word_bits - f.integer_bits},
-        {"configured_range_sufficient", before <= limit},
+          {"stage", p},
+          {"quantized_twiddle_norm_bound", rho},
+          {"magnitude_before_cast_bound", before},
+          {"sufficient_integer_bits", integer_bits},
+          {"fraction_bits", f.word_bits - f.integer_bits},
+          {"sufficient_word_bits", integer_bits + f.word_bits - f.integer_bits},
+          {"configured_range_sufficient", before <= limit},
       });
 
       const double component_error = (qmode == sc_dt::SC_RND_CONV ? 0.5 : 1.0) * quantum;
@@ -372,11 +383,11 @@ public:
 
     const double output_quantum = std::ldexp(1.0, E::fx_integer_bits - E::fx_word_bits);
     return {
-      {"input_component_bound_after_quantization", component_bound},
-      {"stages", stages},
-      {"output_magnitude_before_cast_bound", magnitude},
-      {"output_range_sufficient", magnitude <= std::ldexp(1.0, E::fx_integer_bits - 1) - output_quantum},
-      {"bound_kind", "sufficient_magnitude_bound_not_minimum_width"},
+        {"input_component_bound_after_quantization", component_bound},
+        {"stages", stages},
+        {"output_magnitude_before_cast_bound", magnitude},
+        {"output_range_sufficient", magnitude <= std::ldexp(1.0, E::fx_integer_bits - 1) - output_quantum},
+        {"bound_kind", "sufficient_magnitude_bound_not_minimum_width"},
     };
   }
 
@@ -393,14 +404,14 @@ private:
   std::vector<FFTNodeStats> product_stats;
   std::vector<FFTNodeStats> butterfly_stats;
 
-  static void observe(FFTNodeStats& stats, const Cx& x) {
+  static void observe(FFTNodeStats &stats, const Cx &x) {
     stats.observe(x.re, x.re);
     stats.observe(x.im, x.im);
   }
 
-  Cx quantize(const Cx& x, FFTFixedFormat f, FFTNodeStats& stats, bool io = false) const {
+  Cx quantize(const Cx &x, FFTFixedFormat f, FFTNodeStats &stats, bool io = false) const {
     const typename E::Fxpt_T prototype{};
-    const auto cast = [&](const Value& v) {
+    const auto cast = [&](const Value &v) {
       sc_dt::sc_fix q(f.word_bits, f.integer_bits, io ? prototype.q_mode() : qmode, io ? prototype.o_mode() : omode);
       q = v;
       const Value result(q);
@@ -411,4 +422,4 @@ private:
   }
 };
 
-}  // namespace adptsysc
+} // namespace adptsysc

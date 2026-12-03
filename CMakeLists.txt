@@ -190,7 +190,6 @@ endif()
 set(ADPT_DSP_SOURCES
   src/adptsysc/dsplib.hh
   src/adptsysc/dsplib.cc
-  src/adptsysc/armodel.cc
   src/adptsysc/fir-design.cc
   src/adptsysc/iir-design.cc
   src/adptsysc/design-lib.hh
@@ -210,6 +209,7 @@ set(ADPT_SOURCES
   src/adptsysc/sysc-cmplxmul-tlm.hh
   src/adptsysc/sysc-shiftreg-tlm.hh
   src/adptsysc/sysc-r2sdffft-tlm.hh
+  src/adptsysc/ovsfdaf-tlm.hh
   src/adptsysc/sysc-mem-cycle.hh
   src/adptsysc/sysc-cmplxmul-cycle.hh
   src/adptsysc/sysc-shiftreg-cycle.hh
@@ -221,7 +221,6 @@ set(ADPT_SOURCES
   src/adptsysc/sysc-wbcic-test-utils.hh
   src/adptsysc/sysc-psSrrc-engine.hh
   src/adptsysc/sysc-psSrrc-testbench.hh
-
 )
 
 set(ADPT_SOURCES_TEST

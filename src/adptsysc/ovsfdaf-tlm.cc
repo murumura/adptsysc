@@ -23,65 +23,44 @@ namespace adptsysc {
 using E = ADPT_TARGET;
 
 template <typename E>
-std::unique_ptr<OverlapSaveFdafTLM<E>>
-OverlapSaveFdafTLM<E>::create(Context<E>& ctx,
-                              sc_core::sc_module_name name,
-                              std::size_t filter_ncoeff,
-                              const T* filter_initptr) {
-  return std::unique_ptr<OverlapSaveFdafTLM<E>>(
-      new OverlapSaveFdafTLM<E>(
-          name, ctx, filter_ncoeff, filter_initptr));
+std::unique_ptr<OverlapSaveFdafTLM<E>> OverlapSaveFdafTLM<E>::create(Context<E> &ctx, sc_core::sc_module_name name,
+                                                                     std::size_t filter_ncoeff,
+                                                                     const T *filter_initptr) {
+  return std::unique_ptr<OverlapSaveFdafTLM<E>>(new OverlapSaveFdafTLM<E>(name, ctx, filter_ncoeff, filter_initptr));
 }
 
 template <typename E>
-OverlapSaveFdafTLM<E>::OverlapSaveFdafTLM(
-    sc_core::sc_module_name name,
-    Context<E>& ctx,
-    std::size_t ncoeff,
-    const T* filter_initptr)
-    : sc_core::sc_module(name),
-      filter_ncoeff(ncoeff),
-      fft_size(2 * ncoeff),
-      block_size(ncoeff),
+OverlapSaveFdafTLM<E>::OverlapSaveFdafTLM(sc_core::sc_module_name name, Context<E> &ctx, std::size_t ncoeff,
+                                          const T *filter_initptr)
+    : sc_core::sc_module(name), filter_ncoeff(ncoeff), fft_size(2 * ncoeff), block_size(ncoeff),
       initial_weights(ncoeff, T(0)) {
-  static_assert(std::is_floating_point_v<T>,
-                "OverlapSaveFdafTLM requires floating-point Eval_T");
+  static_assert(std::is_floating_point_v<T>, "OverlapSaveFdafTLM requires floating-point Eval_T");
 
   if (filter_initptr != nullptr) {
-    std::copy(filter_initptr,
-              filter_initptr + filter_ncoeff,
-              initial_weights.begin());
+    std::copy(filter_initptr, filter_initptr + filter_ncoeff, initial_weights.begin());
   }
 
   if constexpr (requires { E::fdaf_block_latency; }) {
-    block_delay = sc_core::sc_time(E::fdaf_block_latency,
-                                   sc_core::SC_NS);
+    block_delay = sc_core::sc_time(E::fdaf_block_latency, sc_core::SC_NS);
   }
   if constexpr (requires { E::fdaf_fft_latency; }) {
-    fft_delay = sc_core::sc_time(E::fdaf_fft_latency,
-                                 sc_core::SC_NS);
+    fft_delay = sc_core::sc_time(E::fdaf_fft_latency, sc_core::SC_NS);
   }
   if constexpr (requires { E::fdaf_ifft_latency; }) {
-    ifft_delay = sc_core::sc_time(E::fdaf_ifft_latency,
-                                  sc_core::SC_NS);
+    ifft_delay = sc_core::sc_time(E::fdaf_ifft_latency, sc_core::SC_NS);
   }
 
-  targ_socket.register_b_transport(this,
-                                   &OverlapSaveFdafTLM::b_transport);
-  targ_socket.register_get_direct_mem_ptr(
-      this, &OverlapSaveFdafTLM::get_direct_mem_ptr);
-  targ_socket.register_transport_dbg(this,
-                                     &OverlapSaveFdafTLM::transport_dbg);
+  targ_socket.register_b_transport(this, &OverlapSaveFdafTLM::b_transport);
+  targ_socket.register_get_direct_mem_ptr(this, &OverlapSaveFdafTLM::get_direct_mem_ptr);
+  targ_socket.register_transport_dbg(this, &OverlapSaveFdafTLM::transport_dbg);
 
   allocate_state(ctx);
 }
 
 template <typename E>
 void OverlapSaveFdafTLM<E>::validate_config() const {
-  if (filter_ncoeff == 0 || fft_size != 2 * filter_ncoeff ||
-      block_size != filter_ncoeff) {
-    throw std::invalid_argument(
-        "FDAF requires M>0, N=2M and block_size=M");
+  if (filter_ncoeff == 0 || fft_size != 2 * filter_ncoeff || block_size != filter_ncoeff) {
+    throw std::invalid_argument("FDAF requires M>0, N=2M and block_size=M");
   }
 
   if (!(mu >= T(0))) {
@@ -96,9 +75,7 @@ void OverlapSaveFdafTLM<E>::validate_config() const {
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::forward_fft(
-    const std::vector<CxT>& in,
-    std::vector<CxT>& out) const {
+void OverlapSaveFdafTLM<E>::forward_fft(const std::vector<CxT> &in, std::vector<CxT> &out) const {
   if (!fft_engine) {
     throw std::runtime_error("FDAF FFT engine is not initialized");
   }
@@ -114,9 +91,7 @@ void OverlapSaveFdafTLM<E>::forward_fft(
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::inverse_fft(
-    const std::vector<CxT>& in,
-    std::vector<CxT>& out) const {
+void OverlapSaveFdafTLM<E>::inverse_fft(const std::vector<CxT> &in, std::vector<CxT> &out) const {
   if (!fft_engine) {
     throw std::runtime_error("FDAF FFT engine is not initialized");
   }
@@ -147,7 +122,7 @@ void OverlapSaveFdafTLM<E>::reset_filter_state() {
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::allocate_state(Context<E>&) {
+void OverlapSaveFdafTLM<E>::allocate_state(Context<E> &) {
   validate_config();
 
   w_freq.assign(fft_size, CxT(0, 0));
@@ -177,7 +152,7 @@ void OverlapSaveFdafTLM<E>::allocate_state(Context<E>&) {
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::state_reset(Context<E>& ctx) {
+void OverlapSaveFdafTLM<E>::state_reset(Context<E> &ctx) {
   allocate_state(ctx);
 }
 
@@ -193,15 +168,13 @@ void OverlapSaveFdafTLM<E>::constrain_weights() {
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::process_block(
-  const std::vector<T>& x_in, const std::vector<T>& d_in,
-  std::vector<T>& y_out, std::vector<T>& e_out, bool train) {
+void OverlapSaveFdafTLM<E>::process_block(const std::vector<T> &x_in, const std::vector<T> &d_in, std::vector<T> &y_out,
+                                          std::vector<T> &e_out, bool train) {
   if (!is_init) {
     throw std::runtime_error("OverlapSaveFdafTLM is not initialized");
   }
   if (x_in.size() != block_size || d_in.size() != block_size) {
-    throw std::invalid_argument(
-        "FDAF input and desired blocks must both have M samples");
+    throw std::invalid_argument("FDAF input and desired blocks must both have M samples");
   }
 
   for (std::size_t i = 0; i < block_size; ++i) {
@@ -256,8 +229,7 @@ void OverlapSaveFdafTLM<E>::process_block(
 }
 
 template <typename E>
-std::vector<typename E::Eval_T>
-OverlapSaveFdafTLM<E>::get_time_weights() const {
+std::vector<typename E::Eval_T> OverlapSaveFdafTLM<E>::get_time_weights() const {
   if (!is_init) {
     return {};
   }
@@ -273,7 +245,7 @@ OverlapSaveFdafTLM<E>::get_time_weights() const {
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::update_hyperparams(const json& params) {
+void OverlapSaveFdafTLM<E>::update_hyperparams(const json &params) {
   if (params.contains("mu")) {
     mu = params.at("mu").template get<T>();
   }
@@ -284,8 +256,7 @@ void OverlapSaveFdafTLM<E>::update_hyperparams(const json& params) {
     eps = params.at("eps").template get<T>();
   }
   if (params.contains("use_power_norm")) {
-    use_power_norm =
-        params.at("use_power_norm").template get<bool>();
+    use_power_norm = params.at("use_power_norm").template get<bool>();
   }
   validate_config();
 }
@@ -293,47 +264,45 @@ void OverlapSaveFdafTLM<E>::update_hyperparams(const json& params) {
 template <typename E>
 json OverlapSaveFdafTLM<E>::get_hyperparams() const {
   return {
-    {"otype", "overlap_save_fdaf_tlm"},
-    {"filter_ncoeff", filter_ncoeff},
-    {"fft_size", fft_size},
-    {"block_size", block_size},
-    {"mu", mu},
-    {"alpha", alpha},
-    {"eps", eps},
-    {"use_power_norm", use_power_norm},
+      {"otype", "overlap_save_fdaf_tlm"},
+      {"filter_ncoeff", filter_ncoeff},
+      {"fft_size", fft_size},
+      {"block_size", block_size},
+      {"mu", mu},
+      {"alpha", alpha},
+      {"eps", eps},
+      {"use_power_norm", use_power_norm},
   };
 }
 
 template <typename E>
-json OverlapSaveFdafTLM<E>::serialize(Context<E>&) const {
+json OverlapSaveFdafTLM<E>::serialize(Context<E> &) const {
   return {
-    {"otype", "overlap_save_fdaf_tlm"},
-    {"filter_ncoeff", filter_ncoeff},
-    {"fft_size", fft_size},
-    {"block_size", block_size},
-    {"mu", mu},
-    {"alpha", alpha},
-    {"eps", eps},
-    {"use_power_norm", use_power_norm},
-    {"initial_weights", realvec_to_json(initial_weights)},
-    {"w_freq", cvec_to_local_json(w_freq)},
-    {"pow_est", realvec_to_json(pow_est)},
-    {"x_hist", realvec_to_json(x_hist)},
-    {"sample_count", sample_count},
-    {"block_count", block_count},
-    {"is_init", is_init},
+      {"otype", "overlap_save_fdaf_tlm"},
+      {"filter_ncoeff", filter_ncoeff},
+      {"fft_size", fft_size},
+      {"block_size", block_size},
+      {"mu", mu},
+      {"alpha", alpha},
+      {"eps", eps},
+      {"use_power_norm", use_power_norm},
+      {"initial_weights", realvec_to_json(initial_weights)},
+      {"w_freq", cvec_to_local_json(w_freq)},
+      {"pow_est", realvec_to_json(pow_est)},
+      {"x_hist", realvec_to_json(x_hist)},
+      {"sample_count", sample_count},
+      {"block_count", block_count},
+      {"is_init", is_init},
   };
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::deserialize(Context<E>& ctx,
-                                        const json& data) {
+void OverlapSaveFdafTLM<E>::deserialize(Context<E> &ctx, const json &data) {
   if (!data.is_object()) {
     throw std::invalid_argument("FDAF deserialize expects an object");
   }
 
-  filter_ncoeff =
-      data.at("filter_ncoeff").template get<std::size_t>();
+  filter_ncoeff = data.at("filter_ncoeff").template get<std::size_t>();
   fft_size = 2 * filter_ncoeff;
   block_size = filter_ncoeff;
 
@@ -347,12 +316,10 @@ void OverlapSaveFdafTLM<E>::deserialize(Context<E>& ctx,
     eps = data.at("eps").template get<T>();
   }
   if (data.contains("use_power_norm")) {
-    use_power_norm =
-        data.at("use_power_norm").template get<bool>();
+    use_power_norm = data.at("use_power_norm").template get<bool>();
   }
   if (data.contains("initial_weights")) {
-    initial_weights =
-        realvec_from_json<T>(data.at("initial_weights"));
+    initial_weights = realvec_from_json<T>(data.at("initial_weights"));
   } else {
     initial_weights.assign(filter_ncoeff, T(0));
   }
@@ -387,29 +354,18 @@ void OverlapSaveFdafTLM<E>::deserialize(Context<E>& ctx,
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::dump_state(
-    Context<E>& ctx,
-    const std::string& desc) const {
+void OverlapSaveFdafTLM<E>::dump_state(Context<E> &ctx, const std::string &desc) const {
   if (!ctx.arg.verbose) {
     return;
   }
 
-  Out(ctx) << "FDAF state"
-           << (desc.empty() ? "" : " (" + desc + ")")
-           << ": M=" << filter_ncoeff
-           << " N=" << fft_size
-           << " blocks=" << block_count
-           << " samples=" << sample_count
-           << " mu=" << mu
-           << " alpha=" << alpha
-           << " eps=" << eps
-           << "\n";
+  Out(ctx) << "FDAF state" << (desc.empty() ? "" : " (" + desc + ")") << ": M=" << filter_ncoeff << " N=" << fft_size
+           << " blocks=" << block_count << " samples=" << sample_count << " mu=" << mu << " alpha=" << alpha
+           << " eps=" << eps << "\n";
 }
 
 template <typename E>
-void OverlapSaveFdafTLM<E>::b_transport(
-    tlm::tlm_generic_payload& trans,
-    sc_core::sc_time& delay) {
+void OverlapSaveFdafTLM<E>::b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay) {
   using Payload = Txn;
 
   trans.set_dmi_allowed(false);
@@ -418,8 +374,7 @@ void OverlapSaveFdafTLM<E>::b_transport(
     trans.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
     return;
   }
-  if (trans.get_command() != tlm::TLM_READ_COMMAND &&
-      trans.get_command() != tlm::TLM_WRITE_COMMAND) {
+  if (trans.get_command() != tlm::TLM_READ_COMMAND && trans.get_command() != tlm::TLM_WRITE_COMMAND) {
     trans.set_response_status(tlm::TLM_COMMAND_ERROR_RESPONSE);
     return;
   }
@@ -431,20 +386,18 @@ void OverlapSaveFdafTLM<E>::b_transport(
     trans.set_response_status(tlm::TLM_BYTE_ENABLE_ERROR_RESPONSE);
     return;
   }
-  if (trans.get_data_ptr() == nullptr ||
-      trans.get_data_length() != sizeof(Payload) ||
+  if (trans.get_data_ptr() == nullptr || trans.get_data_length() != sizeof(Payload) ||
       trans.get_streaming_width() < sizeof(Payload)) {
     trans.set_response_status(tlm::TLM_BURST_ERROR_RESPONSE);
     return;
   }
 
-  auto* txn = reinterpret_cast<Payload*>(trans.get_data_ptr());
+  auto *txn = reinterpret_cast<Payload *>(trans.get_data_ptr());
   txn->ok = false;
   txn->error.clear();
 
   try {
-    if (trans.get_command() == tlm::TLM_READ_COMMAND ||
-        txn->op == Payload::Op::GET_WEIGHTS) {
+    if (trans.get_command() == tlm::TLM_READ_COMMAND || txn->op == Payload::Op::GET_WEIGHTS) {
       txn->weights = get_time_weights();
       txn->ok = true;
       trans.set_response_status(tlm::TLM_OK_RESPONSE);
@@ -464,8 +417,7 @@ void OverlapSaveFdafTLM<E>::b_transport(
       throw std::runtime_error("Unknown FDAF transaction opcode");
     }
 
-    process_block(txn->x_in, txn->d_in,
-                  txn->y_out, txn->e_out, txn->train);
+    process_block(txn->x_in, txn->d_in, txn->y_out, txn->e_out, txn->train);
     txn->weights = get_time_weights();
     txn->ok = true;
 
@@ -475,7 +427,7 @@ void OverlapSaveFdafTLM<E>::b_transport(
     }
 
     trans.set_response_status(tlm::TLM_OK_RESPONSE);
-  } catch (const std::exception& e) {
+  } catch (const std::exception &e) {
     txn->error = e.what();
     txn->ok = false;
     trans.set_response_status(tlm::TLM_GENERIC_ERROR_RESPONSE);
@@ -483,9 +435,7 @@ void OverlapSaveFdafTLM<E>::b_transport(
 }
 
 template <typename E>
-bool OverlapSaveFdafTLM<E>::get_direct_mem_ptr(
-    tlm::tlm_generic_payload&,
-    tlm::tlm_dmi& dmi_data) {
+bool OverlapSaveFdafTLM<E>::get_direct_mem_ptr(tlm::tlm_generic_payload &, tlm::tlm_dmi &dmi_data) {
   dmi_data.set_start_address(0);
   dmi_data.set_end_address(0);
   dmi_data.set_dmi_ptr(nullptr);
@@ -493,8 +443,7 @@ bool OverlapSaveFdafTLM<E>::get_direct_mem_ptr(
 }
 
 template <typename E>
-unsigned int OverlapSaveFdafTLM<E>::transport_dbg(
-    tlm::tlm_generic_payload& trans) {
+unsigned int OverlapSaveFdafTLM<E>::transport_dbg(tlm::tlm_generic_payload &trans) {
   using Payload = Txn;
 
   if (trans.get_command() != tlm::TLM_READ_COMMAND) {
@@ -505,13 +454,12 @@ unsigned int OverlapSaveFdafTLM<E>::transport_dbg(
     trans.set_response_status(tlm::TLM_ADDRESS_ERROR_RESPONSE);
     return 0;
   }
-  if (trans.get_data_ptr() == nullptr ||
-      trans.get_data_length() != sizeof(Payload)) {
+  if (trans.get_data_ptr() == nullptr || trans.get_data_length() != sizeof(Payload)) {
     trans.set_response_status(tlm::TLM_BURST_ERROR_RESPONSE);
     return 0;
   }
 
-  auto* txn = reinterpret_cast<Payload*>(trans.get_data_ptr());
+  auto *txn = reinterpret_cast<Payload *>(trans.get_data_ptr());
   txn->weights = get_time_weights();
   txn->ok = true;
   txn->error.clear();
@@ -530,16 +478,12 @@ public:
 
   tlm_utils::simple_initiator_socket<FdafTLMInitiator> init_socket{"init_socket"};
 
-  Context<E>& ctx;
+  Context<E> &ctx;
   std::size_t block_size;
   bool pass = true;
 
-  FdafTLMInitiator(sc_core::sc_module_name name,
-                   Context<E>& ctx,
-                   std::size_t block_size)
-      : sc_core::sc_module(name),
-        ctx(ctx),
-        block_size(block_size) {
+  FdafTLMInitiator(sc_core::sc_module_name name, Context<E> &ctx, std::size_t block_size)
+      : sc_core::sc_module(name), ctx(ctx), block_size(block_size) {
     SC_THREAD(run);
   }
 
@@ -559,7 +503,7 @@ public:
     sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
     tr.set_command(tlm::TLM_WRITE_COMMAND);
     tr.set_address(0);
-    tr.set_data_ptr(reinterpret_cast<unsigned char*>(&txn));
+    tr.set_data_ptr(reinterpret_cast<unsigned char *>(&txn));
     tr.set_data_length(sizeof(Txn));
     tr.set_streaming_width(sizeof(Txn));
     tr.set_byte_enable_ptr(nullptr);
@@ -569,8 +513,7 @@ public:
     init_socket->b_transport(tr, delay);
     wait(delay);
 
-    pass = !tr.is_response_error() && txn.ok &&
-           txn.y_out.size() == block_size;
+    pass = !tr.is_response_error() && txn.ok && txn.y_out.size() == block_size;
 
     const T tol = static_cast<T>(1e-4);
     if (pass) {
@@ -583,9 +526,7 @@ public:
     }
 
     if (ctx.arg.verbose) {
-      Out(ctx) << sc_core::sc_time_stamp()
-               << " FDAF TLM testbench done, pass="
-               << (pass ? "true" : "false") << "\n";
+      Out(ctx) << sc_core::sc_time_stamp() << " FDAF TLM testbench done, pass=" << (pass ? "true" : "false") << "\n";
     }
 
     sc_core::sc_stop();
@@ -593,7 +534,7 @@ public:
 };
 
 template <typename E>
-bool OverlapSaveFdafTLM<E>::run_testbench(Context<E>& ctx) {
+bool OverlapSaveFdafTLM<E>::run_testbench(Context<E> &ctx) {
   constexpr std::size_t ncoeff = [] {
     if constexpr (requires { E::fdaf_filter_ncoeff; }) {
       return static_cast<std::size_t>(E::fdaf_filter_ncoeff);
@@ -616,4 +557,4 @@ bool OverlapSaveFdafTLM<E>::run_testbench(Context<E>& ctx) {
 
 template class OverlapSaveFdafTLM<E>;
 
-}  // namespace adptsysc
+} // namespace adptsysc

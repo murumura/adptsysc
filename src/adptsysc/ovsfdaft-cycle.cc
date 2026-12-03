@@ -2,6 +2,7 @@
 
 #include <adptsysc/adptsysc.hh>
 #include <adptsysc/ovsfdaft-cycle.hh>
+#include <adptsysc/sysc-cmplxmul-common.hh>
 
 #include <algorithm>
 #include <cmath>
@@ -15,39 +16,20 @@ namespace adptsysc {
 using E = ADPT_TARGET;
 
 template <typename E>
-std::unique_ptr<OverlapSaveFdafCycle<E>>
-OverlapSaveFdafCycle<E>::create(Context<E>& ctx,
-                                sc_core::sc_module_name name,
-                                std::size_t ncoeff,
-                                const T* initptr) {
+std::unique_ptr<OverlapSaveFdafCycle<E>> OverlapSaveFdafCycle<E>::create(Context<E> &ctx, sc_core::sc_module_name name,
+                                                                         std::size_t ncoeff, const T *initptr) {
   return std::make_unique<OverlapSaveFdafCycle<E>>(ctx, name, ncoeff, initptr);
 }
 
 template <typename E>
-OverlapSaveFdafCycle<E>::OverlapSaveFdafCycle(Context<E>& c,
-                                              sc_core::sc_module_name name,
-                                              std::size_t ncoeff,
-                                              const T* initptr)
-    : sc_core::sc_module(name),
-      ctx(c),
-      filter_ncoeff(ncoeff),
-      fft_size(2 * ncoeff),
-      block_size(ncoeff),
-      initial_weights(ncoeff, T(0)),
-      x_hist(ncoeff, T(0)),
-      x_new(ncoeff, T(0)),
-      d_block(ncoeff, T(0)),
-      y_block(ncoeff, T(0)),
-      e_block(ncoeff, T(0)),
-      x_time(2 * ncoeff, CxT{T(0), T(0)}),
-      x_freq(2 * ncoeff, CxT{T(0), T(0)}),
-      y_freq(2 * ncoeff, CxT{T(0), T(0)}),
-      y_time(2 * ncoeff, CxT{T(0), T(0)}),
-      e_time(2 * ncoeff, CxT{T(0), T(0)}),
-      e_freq(2 * ncoeff, CxT{T(0), T(0)}),
-      w_freq(2 * ncoeff, CxT{T(0), T(0)}),
-      w_time(2 * ncoeff, CxT{T(0), T(0)}),
-      pow_est(2 * ncoeff, eps) {
+OverlapSaveFdafCycle<E>::OverlapSaveFdafCycle(Context<E> &c, sc_core::sc_module_name name, std::size_t ncoeff,
+                                              const T *initptr)
+    : sc_core::sc_module(name), ctx(c), filter_ncoeff(ncoeff), fft_size(2 * ncoeff), block_size(ncoeff),
+      initial_weights(ncoeff, T(0)), x_hist(ncoeff, T(0)), x_new(ncoeff, T(0)), d_block(ncoeff, T(0)),
+      y_block(ncoeff, T(0)), e_block(ncoeff, T(0)), x_time(2 * ncoeff, CxT{T(0), T(0)}),
+      x_freq(2 * ncoeff, CxT{T(0), T(0)}), y_freq(2 * ncoeff, CxT{T(0), T(0)}), y_time(2 * ncoeff, CxT{T(0), T(0)}),
+      e_time(2 * ncoeff, CxT{T(0), T(0)}), e_freq(2 * ncoeff, CxT{T(0), T(0)}), w_freq(2 * ncoeff, CxT{T(0), T(0)}),
+      w_time(2 * ncoeff, CxT{T(0), T(0)}), pow_est(2 * ncoeff, eps) {
   if (initptr != nullptr) {
     std::copy(initptr, initptr + filter_ncoeff, initial_weights.begin());
   }
@@ -90,11 +72,8 @@ OverlapSaveFdafCycle<E>::OverlapSaveFdafCycle(Context<E>& c,
 
 template <typename E>
 void OverlapSaveFdafCycle<E>::validate_config() const {
-  if (filter_ncoeff == 0 || block_size != filter_ncoeff ||
-      fft_size != 2 * filter_ncoeff ||
-      (fft_size & (fft_size - 1)) != 0) {
-    throw std::invalid_argument(
-        "OverlapSaveFdafCycle requires M>0, N=2M and power-of-two N");
+  if (filter_ncoeff == 0 || block_size != filter_ncoeff || fft_size != 2 * filter_ncoeff || !is_pow2(fft_size)) {
+    throw std::invalid_argument("OverlapSaveFdafCycle requires M>0, N=2M and power-of-two N");
   }
   if (mu < 0.0 || alpha < 0.0 || alpha >= 1.0 || eps <= 0.0) {
     throw std::invalid_argument("invalid FDAF numeric configuration");
@@ -102,17 +81,13 @@ void OverlapSaveFdafCycle<E>::validate_config() const {
 }
 
 template <typename E>
-typename OverlapSaveFdafCycle<E>::CxT
-OverlapSaveFdafCycle<E>::cmul(const CxT& a, const CxT& b) {
-  return CxT{T(a.re * b.re - a.im * b.im),
-             T(a.re * b.im + a.im * b.re)};
+typename OverlapSaveFdafCycle<E>::CxT OverlapSaveFdafCycle<E>::cmul(const CxT &a, const CxT &b) {
+  return complex_multiply_plain(a, b);
 }
 
 template <typename E>
-typename OverlapSaveFdafCycle<E>::CxT
-OverlapSaveFdafCycle<E>::conj_mul(const CxT& a, const CxT& b) {
-  return CxT{T(a.re * b.re + a.im * b.im),
-             T(a.re * b.im - a.im * b.re)};
+typename OverlapSaveFdafCycle<E>::CxT OverlapSaveFdafCycle<E>::conj_mul(const CxT &a, const CxT &b) {
+  return complex_conj_multiply_plain(a, b);
 }
 
 template <typename E>
@@ -145,10 +120,7 @@ void OverlapSaveFdafCycle<E>::reset_vectors() {
 }
 
 template <typename E>
-void OverlapSaveFdafCycle<E>::start_fft(std::vector<CxT>& src,
-                                        std::vector<CxT>& dst,
-                                        bool inv,
-                                        State next,
+void OverlapSaveFdafCycle<E>::start_fft(std::vector<CxT> &src, std::vector<CxT> &dst, bool inv, State next,
                                         State send_state) {
   fft_send_vec = &src;
   fft_recv_vec = &dst;
@@ -242,213 +214,203 @@ void OverlapSaveFdafCycle<E>::run() {
 
   while (true) {
     switch (state) {
-      case State::INIT_W_PREP:
-        busy.write(true);
-        in_ready.write(false);
-        std::fill(w_time.begin(), w_time.end(), CxT{T(0), T(0)});
-        for (std::size_t i = 0; i < filter_ncoeff; ++i) {
-          w_time[i] = CxT{initial_weights[i], T(0)};
-        }
-        start_fft(w_time, w_freq, false,
-                  State::COLLECT, State::INIT_W_SEND);
-        break;
+    case State::INIT_W_PREP:
+      busy.write(true);
+      in_ready.write(false);
+      std::fill(w_time.begin(), w_time.end(), CxT{T(0), T(0)});
+      for (std::size_t i = 0; i < filter_ncoeff; ++i) {
+        w_time[i] = CxT{initial_weights[i], T(0)};
+      }
+      start_fft(w_time, w_freq, false, State::COLLECT, State::INIT_W_SEND);
+      break;
 
-      case State::INIT_W_SEND:
-        if (fft_send_step()) {
-          state = State::INIT_W_RECV;
-        }
-        break;
+    case State::INIT_W_SEND:
+      if (fft_send_step()) {
+        state = State::INIT_W_RECV;
+      }
+      break;
 
-      case State::INIT_W_RECV:
-        if (fft_recv_step()) {
-          state = fft_next_state;
-        }
-        break;
+    case State::INIT_W_RECV:
+      if (fft_recv_step()) {
+        state = fft_next_state;
+      }
+      break;
 
-      case State::COLLECT:
-        busy.write(false);
-        in_ready.write(true);
+    case State::COLLECT:
+      busy.write(false);
+      in_ready.write(true);
+      out_valid.write(false);
+      out_last.write(false);
+      if (in_valid.read()) {
+        if (collect_idx == 0) {
+          train_block = train.read();
+        } else if (train.read() != train_block) {
+          SC_REPORT_WARNING(this->name(), "train changed within one FDAF block");
+        }
+        x_new[collect_idx] = x_in.read();
+        d_block[collect_idx] = d_in.read();
+        ++collect_idx;
+        if (collect_idx == block_size) {
+          collect_idx = 0;
+          in_ready.write(false);
+          busy.write(true);
+          state = State::PREP_X;
+        }
+      }
+      break;
+
+    case State::PREP_X:
+      for (std::size_t i = 0; i < block_size; ++i) {
+        x_time[i] = CxT{x_hist[i], T(0)};
+        x_time[block_size + i] = CxT{x_new[i], T(0)};
+      }
+      start_fft(x_time, x_freq, false, State::FILTER_MUL, State::FFT_X_SEND);
+      break;
+
+    case State::FFT_X_SEND:
+      if (fft_send_step()) {
+        state = State::FFT_X_RECV;
+      }
+      break;
+
+    case State::FFT_X_RECV:
+      if (fft_recv_step()) {
+        bin_idx = 0;
+        state = fft_next_state;
+      }
+      break;
+
+    case State::FILTER_MUL:
+      y_freq[bin_idx] = cmul(x_freq[bin_idx], w_freq[bin_idx]);
+      ++bin_idx;
+      if (bin_idx == fft_size) {
+        bin_idx = 0;
+        start_fft(y_freq, y_time, true, State::OUTPUT_ERROR, State::IFFT_Y_SEND);
+      }
+      break;
+
+    case State::IFFT_Y_SEND:
+      if (fft_send_step()) {
+        state = State::IFFT_Y_RECV;
+      }
+      break;
+
+    case State::IFFT_Y_RECV:
+      if (fft_recv_step()) {
+        out_idx = 0;
+        output_presented = false;
+        state = fft_next_state;
+      }
+      break;
+
+    case State::OUTPUT_ERROR:
+      if (!output_presented) {
+        const T y = y_time[block_size + out_idx].re;
+        const T e = T(d_block[out_idx] - y);
+        y_block[out_idx] = y;
+        e_block[out_idx] = e;
+        y_out.write(y);
+        e_out.write(e);
+        out_last.write(out_idx + 1 == block_size);
+        out_valid.write(true);
+        output_presented = true;
+      } else if (out_ready.read()) {
         out_valid.write(false);
         out_last.write(false);
-        if (in_valid.read()) {
-          if (collect_idx == 0) {
-            train_block = train.read();
-          } else if (train.read() != train_block) {
-            SC_REPORT_WARNING(this->name(),
-                              "train changed within one FDAF block");
-          }
-          x_new[collect_idx] = x_in.read();
-          d_block[collect_idx] = d_in.read();
-          ++collect_idx;
-          if (collect_idx == block_size) {
-            collect_idx = 0;
-            in_ready.write(false);
-            busy.write(true);
-            state = State::PREP_X;
-          }
-        }
-        break;
-
-      case State::PREP_X:
-        for (std::size_t i = 0; i < block_size; ++i) {
-          x_time[i] = CxT{x_hist[i], T(0)};
-          x_time[block_size + i] = CxT{x_new[i], T(0)};
-        }
-        start_fft(x_time, x_freq, false,
-                  State::FILTER_MUL, State::FFT_X_SEND);
-        break;
-
-      case State::FFT_X_SEND:
-        if (fft_send_step()) {
-          state = State::FFT_X_RECV;
-        }
-        break;
-
-      case State::FFT_X_RECV:
-        if (fft_recv_step()) {
-          bin_idx = 0;
-          state = fft_next_state;
-        }
-        break;
-
-      case State::FILTER_MUL:
-        y_freq[bin_idx] = cmul(x_freq[bin_idx], w_freq[bin_idx]);
-        ++bin_idx;
-        if (bin_idx == fft_size) {
-          bin_idx = 0;
-          start_fft(y_freq, y_time, true,
-                    State::OUTPUT_ERROR, State::IFFT_Y_SEND);
-        }
-        break;
-
-      case State::IFFT_Y_SEND:
-        if (fft_send_step()) {
-          state = State::IFFT_Y_RECV;
-        }
-        break;
-
-      case State::IFFT_Y_RECV:
-        if (fft_recv_step()) {
+        output_presented = false;
+        ++out_idx;
+        if (out_idx == block_size) {
           out_idx = 0;
-          output_presented = false;
-          state = fft_next_state;
+          state = train_block ? State::PREP_E : State::FINISH_BLOCK;
         }
-        break;
+      }
+      break;
 
-      case State::OUTPUT_ERROR:
-        if (!output_presented) {
-          const T y = y_time[block_size + out_idx].re;
-          const T e = T(d_block[out_idx] - y);
-          y_block[out_idx] = y;
-          e_block[out_idx] = e;
-          y_out.write(y);
-          e_out.write(e);
-          out_last.write(out_idx + 1 == block_size);
-          out_valid.write(true);
-          output_presented = true;
-        } else if (out_ready.read()) {
-          out_valid.write(false);
-          out_last.write(false);
-          output_presented = false;
-          ++out_idx;
-          if (out_idx == block_size) {
-            out_idx = 0;
-            state = train_block ? State::PREP_E
-                                : State::FINISH_BLOCK;
-          }
-        }
-        break;
+    case State::PREP_E:
+      std::fill(e_time.begin(), e_time.end(), CxT{T(0), T(0)});
+      for (std::size_t i = 0; i < block_size; ++i) {
+        e_time[block_size + i] = CxT{e_block[i], T(0)};
+      }
+      start_fft(e_time, e_freq, false, State::POWER_GRAD_UPDATE, State::FFT_E_SEND);
+      break;
 
-      case State::PREP_E:
-        std::fill(e_time.begin(), e_time.end(), CxT{T(0), T(0)});
-        for (std::size_t i = 0; i < block_size; ++i) {
-          e_time[block_size + i] = CxT{e_block[i], T(0)};
-        }
-        start_fft(e_time, e_freq, false,
-                  State::POWER_GRAD_UPDATE, State::FFT_E_SEND);
-        break;
+    case State::FFT_E_SEND:
+      if (fft_send_step()) {
+        state = State::FFT_E_RECV;
+      }
+      break;
 
-      case State::FFT_E_SEND:
-        if (fft_send_step()) {
-          state = State::FFT_E_RECV;
-        }
-        break;
+    case State::FFT_E_RECV:
+      if (fft_recv_step()) {
+        bin_idx = 0;
+        state = fft_next_state;
+      }
+      break;
 
-      case State::FFT_E_RECV:
-        if (fft_recv_step()) {
-          bin_idx = 0;
-          state = fft_next_state;
-        }
-        break;
+    case State::POWER_GRAD_UPDATE: {
+      const CxT x = x_freq[bin_idx];
+      const CxT e = e_freq[bin_idx];
+      const double xr = static_cast<double>(x.re);
+      const double xi = static_cast<double>(x.im);
+      const double xpow = xr * xr + xi * xi;
+      pow_est[bin_idx] = alpha * pow_est[bin_idx] + (1.0 - alpha) * xpow;
 
-      case State::POWER_GRAD_UPDATE: {
-        const CxT x = x_freq[bin_idx];
-        const CxT e = e_freq[bin_idx];
-        const double xr = static_cast<double>(x.re);
-        const double xi = static_cast<double>(x.im);
-        const double xpow = xr * xr + xi * xi;
-        pow_est[bin_idx] = alpha * pow_est[bin_idx] +
-                           (1.0 - alpha) * xpow;
-
-        const CxT gq = conj_mul(x, e);
-        double gr = static_cast<double>(gq.re);
-        double gi = static_cast<double>(gq.im);
-        if (use_power_norm) {
-          const double den = pow_est[bin_idx] + eps;
-          gr /= den;
-          gi /= den;
-        }
-
-        w_freq[bin_idx] = CxT{
-            T(static_cast<double>(w_freq[bin_idx].re) + mu * gr),
-            T(static_cast<double>(w_freq[bin_idx].im) + mu * gi)};
-
-        ++bin_idx;
-        if (bin_idx == fft_size) {
-          bin_idx = 0;
-          start_fft(w_freq, w_time, true,
-                    State::CONSTRAINT_ZERO, State::IFFT_W_SEND);
-        }
-        break;
+      const CxT gq = conj_mul(x, e);
+      double gr = static_cast<double>(gq.re);
+      double gi = static_cast<double>(gq.im);
+      if (use_power_norm) {
+        const double den = pow_est[bin_idx] + eps;
+        gr /= den;
+        gi /= den;
       }
 
-      case State::IFFT_W_SEND:
-        if (fft_send_step()) {
-          state = State::IFFT_W_RECV;
-        }
-        break;
+      w_freq[bin_idx] = CxT{T(static_cast<double>(w_freq[bin_idx].re) + mu * gr),
+                            T(static_cast<double>(w_freq[bin_idx].im) + mu * gi)};
 
-      case State::IFFT_W_RECV:
-        if (fft_recv_step()) {
-          state = fft_next_state;
-        }
-        break;
+      ++bin_idx;
+      if (bin_idx == fft_size) {
+        bin_idx = 0;
+        start_fft(w_freq, w_time, true, State::CONSTRAINT_ZERO, State::IFFT_W_SEND);
+      }
+      break;
+    }
 
-      case State::CONSTRAINT_ZERO:
-        for (std::size_t i = filter_ncoeff; i < fft_size; ++i) {
-          w_time[i] = CxT{T(0), T(0)};
-        }
-        start_fft(w_time, w_freq, false,
-                  State::FINISH_BLOCK, State::FFT_W_SEND);
-        break;
+    case State::IFFT_W_SEND:
+      if (fft_send_step()) {
+        state = State::IFFT_W_RECV;
+      }
+      break;
 
-      case State::FFT_W_SEND:
-        if (fft_send_step()) {
-          state = State::FFT_W_RECV;
-        }
-        break;
+    case State::IFFT_W_RECV:
+      if (fft_recv_step()) {
+        state = fft_next_state;
+      }
+      break;
 
-      case State::FFT_W_RECV:
-        if (fft_recv_step()) {
-          state = fft_next_state;
-        }
-        break;
+    case State::CONSTRAINT_ZERO:
+      for (std::size_t i = filter_ncoeff; i < fft_size; ++i) {
+        w_time[i] = CxT{T(0), T(0)};
+      }
+      start_fft(w_time, w_freq, false, State::FINISH_BLOCK, State::FFT_W_SEND);
+      break;
 
-      case State::FINISH_BLOCK:
-        x_hist = x_new;
-        ++block_count;
-        state = State::COLLECT;
-        break;
+    case State::FFT_W_SEND:
+      if (fft_send_step()) {
+        state = State::FFT_W_RECV;
+      }
+      break;
+
+    case State::FFT_W_RECV:
+      if (fft_recv_step()) {
+        state = fft_next_state;
+      }
+      break;
+
+    case State::FINISH_BLOCK:
+      x_hist = x_new;
+      ++block_count;
+      state = State::COLLECT;
+      break;
     }
 
     wait();
@@ -456,7 +418,7 @@ void OverlapSaveFdafCycle<E>::run() {
 }
 
 template <typename E>
-void OverlapSaveFdafCycle<E>::update_hyperparams(const json& params) {
+void OverlapSaveFdafCycle<E>::update_hyperparams(const json &params) {
   if (params.contains("mu")) {
     mu = params.at("mu").template get<double>();
   }
@@ -475,16 +437,16 @@ void OverlapSaveFdafCycle<E>::update_hyperparams(const json& params) {
 template <typename E>
 json OverlapSaveFdafCycle<E>::get_hyperparams() const {
   return {
-    {"otype", "overlap_save_fdaf_cycle"},
-    {"filter_ncoeff", filter_ncoeff},
-    {"fft_size", fft_size},
-    {"block_size", block_size},
-    {"mu", mu},
-    {"alpha", alpha},
-    {"eps", eps},
-    {"use_power_norm", use_power_norm},
-    {"shared_fft_core", true},
-    {"blocks_processed", block_count},
+      {"otype", "overlap_save_fdaf_cycle"},
+      {"filter_ncoeff", filter_ncoeff},
+      {"fft_size", fft_size},
+      {"block_size", block_size},
+      {"mu", mu},
+      {"alpha", alpha},
+      {"eps", eps},
+      {"use_power_norm", use_power_norm},
+      {"shared_fft_core", true},
+      {"blocks_processed", block_count},
   };
 }
 
@@ -513,16 +475,14 @@ public:
 
   bool pass = true;
 
-  OverlapSaveFdafCycleTB(sc_core::sc_module_name name,
-                         Context<E>& ctx,
-                         std::size_t block_size)
+  OverlapSaveFdafCycleTB(sc_core::sc_module_name name, Context<E> &ctx, std::size_t block_size)
       : sc_core::sc_module(name), ctx(ctx), block_size(block_size) {
     SC_THREAD(run);
     sensitive << clk.pos();
   }
 
 private:
-  Context<E>& ctx;
+  Context<E> &ctx;
   std::size_t block_size = 0;
 
   void run() {
@@ -567,15 +527,14 @@ private:
     }
 
     if (ctx.arg.verbose) {
-      Out(ctx) << "OverlapSaveFdafCycle testbench pass="
-               << (pass ? "true" : "false") << "\n";
+      Out(ctx) << "OverlapSaveFdafCycle testbench pass=" << (pass ? "true" : "false") << "\n";
     }
     sc_core::sc_stop();
   }
 };
 
 template <typename E>
-bool OverlapSaveFdafCycle<E>::run_testbench(Context<E>& ctx) {
+bool OverlapSaveFdafCycle<E>::run_testbench(Context<E> &ctx) {
   sc_core::sc_clock clk("clk", sc_core::sc_time(10, sc_core::SC_NS));
   sc_core::sc_signal<bool> reset;
   sc_core::sc_signal<bool> train;
@@ -590,10 +549,8 @@ bool OverlapSaveFdafCycle<E>::run_testbench(Context<E>& ctx) {
   sc_core::sc_signal<bool> out_last;
   sc_core::sc_signal<bool> busy;
 
-  auto dut = OverlapSaveFdafCycle<E>::create(
-      ctx, "overlap_save_fdaf_cycle_dut", E::filter_ncoeff);
-  OverlapSaveFdafCycleTB<E> tb(
-      "overlap_save_fdaf_cycle_tb", ctx, E::filter_ncoeff);
+  auto dut = OverlapSaveFdafCycle<E>::create(ctx, "overlap_save_fdaf_cycle_dut", E::filter_ncoeff);
+  OverlapSaveFdafCycleTB<E> tb("overlap_save_fdaf_cycle_tb", ctx, E::filter_ncoeff);
 
   dut->clk(clk);
   dut->reset(reset);
@@ -628,4 +585,4 @@ bool OverlapSaveFdafCycle<E>::run_testbench(Context<E>& ctx) {
 
 template class OverlapSaveFdafCycle<E>;
 
-}  // namespace adptsysc
+} // namespace adptsysc

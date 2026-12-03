@@ -1,581 +1,646 @@
 #pragma once
 
+#include <adptsysc/object.hh>
+
 #include <Eigen/Dense>
 #include <unsupported/Eigen/FFT>
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <cmath>
 #include <complex>
-#include <numeric>
+#include <concepts>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
 #include <numbers>
+#include <numeric>
 #include <optional>
-#include <ranges>
-#include <set>
+#include <random>
 #include <span>
 #include <stdexcept>
-#include <string_view>
 #include <string>
-#include <tuple>
+#include <string_view>
 #include <type_traits>
-#include <variant>
-#include <vector>
-#include <filesystem>
-#include <concepts>
-#include <iostream>
-#include <iterator>
-#include <limits>
 #include <utility>
+#include <vector>
 
 namespace adptsysc {
-  
 namespace fs = std::filesystem;
 using cfloat = std::complex<float>;
+using cdouble = std::complex<double>;
+inline constexpr float kPi = std::numbers::pi_v<float>;
+inline constexpr double kPiDouble = std::numbers::pi_v<double>;
 
-template<typename T> 
+template <typename T>
 struct is_complex : std::false_type {};
 
-template<typename T> 
+template <typename T>
 struct is_complex<std::complex<T>> : std::true_type {};
 
-template<typename T>
+template <typename T>
 inline constexpr bool is_complex_v = is_complex<T>::value;
 
-template<typename T>
+template <typename T>
 struct scalar_of {
   using type = T;
 };
 
-template<typename T>
+template <typename T>
 struct scalar_of<std::complex<T>> {
   using type = T;
 };
 
-
 template <typename T>
 concept Number = std::integral<T> || std::floating_point<T> || is_complex_v<T>;
 
-constexpr float kPi = std::numbers::pi_v<float>;
-
+// Integer filtering needs an explicit quantization/overflow policy.
 template <typename T>
-struct CrossCorrelationEval {
-  std::vector<T>   corrs;
-  std::vector<int> lags;
-};
+concept DspSampleT = std::same_as<T, float> || std::same_as<T, double> || std::same_as<T, cfloat> || std::same_as<T, cdouble>;
 
-template <typename T> 
-CrossCorrelationEval<T>
-cross_correlation(const std::vector<T>& x, const std::vector<T>& y, int max_lag = -1,
-                  std::string_view scale = "none", bool pos_lag = false);
-
-template <typename T>
-CrossCorrelationEval<T>
-auto_correlation(const std::vector<T>& x,
-                 int max_lag = -1, std::string_view scale = "none",
-                 bool pos_lag = false);
-
-template <typename T>
-std::vector<T>
-ar_process(std::span<const T> a, T noise_var, int N,
-           std::optional<uint64_t> seed = std::nullopt);
-
-// AR Pred struct and levinson function
-template <typename T>
-struct YuleResult {
-  std::vector<T> a;         // a_0 to a_N
-  std::vector<double> eta;  // ε_0 to ε_N
-  std::vector<T> rcs;       // k_1 to k_N
-};
-
-template <typename T>
-YuleResult<T> 
-levinson(const std::vector<T>& rxx, int N) {
-  // Check input size
-  if (rxx.size() != N + 1) {
-    throw std::invalid_argument("Expected rxx of length "
-                                + std::to_string(N + 1) + ", got "
-                                + std::to_string(rxx.size()));
-  }
-
-  YuleResult<T> res;
-
-  // Initialize with a = [1], eta = rxx[0], rcs empty
-  res.a = {T(1.0)};  // a(0) = [1]
-  // eta(0) = r_0 (real part for positive-definite)
-  res.eta = {std::real(rxx[0])};
-  // Pre-allocate space for reflection coefficients
-  res.rcs.reserve(N);
-
-  for (int i = 1; i <= N; ++i) {
-    // Compute reflection coefficient
-    T numerator = T(0.0);
-    for (int j = 0; j < i; ++j) {
-      numerator += res.a[i - 1 - j] * rxx[j + 1];  // Reverse indexing
-    }
-    T rc = -numerator / res.eta.back();
-    res.rcs.emplace_back(rc);
-
-    // Update AR coefficients: a = [a, 0] + [0, rc * reversed_a]
-    std::vector<T> anxt(i + 1, T(0.0));
-
-    // [a, 0] part
-    std::copy(res.a.begin(), res.a.end(), anxt.begin());
-
-    // [0, rc * reversed_a] part
-    for (int j = 0; j < i; ++j) {
-      anxt[j + 1] += rc * res.a[i - 1 - j];
-    }
-
-    res.a = std::move(anxt);
-
-    // Update error: eta = eta * (1 - |rc|^2)
-    res.eta.emplace_back(res.eta.back() * (1.0 - std::norm(rc)));
-  }
-
-  return res;
-}
-
-template <typename T>
-Eigen::Map<const Eigen::VectorX<T>> 
-map_vector_to_eigen(const std::vector<T>& v) {
-  return Eigen::Map<const Eigen::VectorX<T>>(v.data(), v.size());
-}
-
+enum class FilterType { Lowpass, Highpass, Bandpass, Bandstop };
 enum class WindowType {
   Rect,
+  Hann,
+  Hamming,
+  Bartlett,
   Blackman,
   Blackman2,
   Blackman3,
   Blackman4,
   BlackmanHarris,
-  Hann,
-  Hamming,
   Kaiser,
   None
 };
 
-// Default beta value for Kaiser window (typical value for good balance)
-static constexpr double kDefaultKaiserBeta = 3.0;
-static constexpr int kDefaultBlackHarrisAtten = 92;
-
-std::vector<float> coswindow(int ntaps, std::span<const float> coeffs);
-std::vector<float> hann(const std::size_t ntaps);
-std::vector<float> rect(const std::size_t ntaps);
-std::vector<float> hamming(const std::size_t ntaps);
-std::vector<float> blackman(const std::size_t ntaps);
-std::vector<float> blackman2(const std::size_t ntaps);
-std::vector<float> blackman3(const std::size_t ntaps);
-std::vector<float> blackman4(const std::size_t ntaps);
-std::vector<float> blackman_harris(const std::size_t ntaps, int atten);
-std::vector<float> kaiser(const std::size_t ntaps, double beta);
-std::vector<float> bartlett(const std::size_t ntaps);
-
-// Parameters for different window types
-struct NoParam {};  // For windows needing no parameters
-
-struct AttenParam {
-  int atten;
-};
-
-struct KaiserParam {
-  double beta;
-};
-
-using WindowParams = std::variant<NoParam, AttenParam, KaiserParam>;
-
-std::vector<float> 
-get_window(std::string_view name, const std::size_t ntaps,
-           WindowParams params = NoParam{}, bool norm = false);
-
-std::vector<float> fftshift_1d(const std::vector<float>& in);
-std::vector<float> ifftshift_1d(const std::vector<float>& in);
-
-using StftAnlys = std::vector<std::vector<cfloat>>;
-using StftSynth = std::vector<float>;
-
-struct StftAnlysInfo {
-
-  StftAnlys spgram;
-
-  // Analysis parameters
-  float fs;
-  std::size_t frame_size;
-  std::size_t hop_size;
-  std::string win_name;
-  float freq_res;
-  float time_res;
-
-  // Derived metrics
-  float max_freq;
-  float dur_secs;
-  float minval;
-  float maxval;
-  float mean;
-
-  StftAnlysInfo(StftAnlys spgram, float fs, std::size_t frame_size,
-      std::size_t hop_size, std::string win_name)
-      : spgram(std::move(spgram)), fs(fs),
-        frame_size(frame_size), hop_size(hop_size),
-        win_name(std::move(win_name)) {
-    derived_prop();
-  }
-  void derived_prop();
-  friend std::ostream& operator<<(std::ostream& os, const StftAnlysInfo& info);
-};
-
-StftAnlys
-stft_analysis(const std::vector<float>& in, std::size_t frame_size,
-    std::size_t hop_size, std::string_view win_name = "hann",
-    WindowParams params = NoParam{});
-
-
-// Synthesize signal (time-frequency to time-domain)
-StftSynth
-stft_synth(const StftAnlys &spgram, std::size_t frame_size,
-    std::size_t hop_size, std::string_view win_name = "hann",
-    WindowParams params = NoParam{});
-
-struct PsdInfo {
-  std::vector<float> freqs;
-  std::vector<float> psd;
-  float fs{1.0f};
-};
-
-enum class Scale { Density, Spectrum };
-
-// If x is real-valued, pxx is a one-sided PSD estimate. 
-// If x is complex-valued, pxx is a two-sided PSD estimate.
-// and will override two_side options
-template <typename T> PsdInfo 
-pwelch(const std::vector<T>& in, std::string_view win_name = "hann",
-  int win_size = -1, int nffts = -1, int hop_size = -1, float fs = 1.0,
-  WindowParams params = NoParam{}, bool detrend = true,
-  Scale scale = Scale::Density, bool avg = true,
-  bool two_side = false);
-
-int plot_psd(const PsdInfo& psd, const std::string& title  = "PSD",
-              const std::string& prefix = "psd", float fs_override = -1.0f,
-              bool log_freq = false, bool linear = false);
-
-template <std::floating_point T>
-std::vector<T> 
-linspace(T start, T end, const std::size_t size) {
-  std::vector<T> out;
-
-  if (size == 0) return out;
-
-  out.reserve(size);
-
-  if (size == 1) {
-    out.push_back(start);
-    return out;
-  }
-
-  const T step = (end - start) / static_cast<T>(size - 1);
-
-  for (std::size_t i = 0; i < size; ++i) {
-    if (i == size - 1) {
-      // Force the final sample to be exactly end.
-      out.push_back(end);
-    } else {
-      out.push_back(start + static_cast<T>(i) * step);
-    }
-  }
-
-  return out;
-}
-
-template <Number T>
-class FirFilter {
+class Window {
 public:
-  FirFilter(const std::vector<T>& taps)
-    : taps(taps), delayline(taps.size(), T(0)){}
+  // parameter: Kaiser beta or Blackman-Harris attenuation (61/67/74/92).
+  // Negative selects the default (beta=3 or attenuation=92 dB).
+  Window(std::size_t size, WindowType type = WindowType::Hann, double parameter = -1.0, bool periodic = false);
+  explicit Window(std::vector<double> samples);
+  static Window named(std::string_view name, std::size_t size, double parameter = -1.0, bool periodic = false);
 
-  T process(T input) {
-    // shift delay line
-    for (std::size_t i = delayline.size() - 1; i > 0; --i)
-      delayline[i] = delayline[i-1];
-    delayline[0] = input;
-    // convolution
-    T y = 0;
-    for (std::size_t i = 0; i < taps.size(); ++i)
-      y += taps[i] * delayline[i];
-    return y;
+  [[nodiscard]] const std::vector<double> &samples() const noexcept {
+    return window_samples;
   }
 
-  const std::vector<T>& get_taps() const{
+  [[nodiscard]] std::size_t size() const noexcept {
+    return window_samples.size();
+  }
+
+  [[nodiscard]] double energy() const noexcept;
+  [[nodiscard]] double sum() const noexcept;
+  [[nodiscard]] Window rms_normalized() const;
+
+private:
+  std::vector<double> window_samples;
+};
+
+// Fixed-filter parameters use ordinary convolution coefficients (no conjugation).
+// JSON snapshots contain coefficients, not delay registers or bound buffer pointers.
+// set_params copies caller-owned buffers; later edits are applied by calling it again.
+// Fixed filters retain an optional gradient binding but do not compute gradients.
+template <DspSampleT T = double>
+class FirFilter : public ParametricObject<T> {
+public:
+  using Base = ParametricObject<T>;
+
+  explicit FirFilter(std::vector<T> input_taps) {
+    set_taps(std::move(input_taps));
+  }
+
+  // A constrained JSON constructor leaves brace-initialized tap vectors unambiguous.
+  template <typename ConfigT> requires std::same_as<std::remove_cvref_t<ConfigT>, json>
+  explicit FirFilter(ConfigT &&config) : FirFilter(from_json(config)) {}
+
+  // Copies retain their numerical state and detach external parameter buffers.
+  FirFilter(const FirFilter &other) : taps(other.taps), state(other.state), head(other.head) {}
+
+  FirFilter &operator=(const FirFilter &other) {
+    if (this != &other) {
+      FirFilter replacement(other);
+      taps.swap(replacement.taps);
+      state.swap(replacement.state);
+      head = replacement.head;
+      clear_parameter_binding();
+    }
+    return *this;
+  }
+
+  static FirFilter design(FilterType type, std::size_t ntaps, double f1, double f2 = 0.0,
+                          WindowType window = WindowType::Hamming, double fs = 1.0, bool normalize = true,
+                          double window_parameter = -1.0);
+  static FirFilter design(FilterType type, double f1, double f2, const Window &window, double fs = 1.0,
+                          bool normalize = true);
+
+  static FirFilter from_json(const json &config) {
+    FirFilter filter(std::vector<T>{T{}});
+    filter.update_hyperparams(config);
+    return filter;
+  }
+
+  // {"otype":"fir_filter", "n_taps":N, "taps":[...]}; complex taps use [real,imag].
+  json get_hyperparams() const override;
+  void update_hyperparams(const json &config);
+  void set_params_impl(T *parameters, T *inference_params, T *gradients) override;
+  // Export the current real coefficients to the base interface's float buffer.
+  // Non-real taps require JSON or set_params(T*) instead.
+  void init_params(float *full_precision) override;
+
+  std::size_t n_params() const override {
+    return taps.size();
+  }
+
+  void set_taps(std::vector<T> input_taps);
+
+  T process(T input) noexcept {
+    head = head == 0 ? taps.size() - 1 : head - 1;
+    state[head] = input;
+    T output{};
+    std::size_t index = head;
+    for (const auto &tap : taps) {
+      output += tap * state[index];
+      if (++index == state.size())
+        index = 0;
+    }
+    return output;
+  }
+
+  void process(std::span<T> data) noexcept {
+    for (auto &sample : data)
+      sample = process(sample);
+  }
+
+  void process(std::vector<T> &data) noexcept {
+    process(std::span<T>(data));
+  }
+
+  void reset() noexcept {
+    std::fill(state.begin(), state.end(), T{});
+    head = 0;
+  }
+
+  [[nodiscard]] const std::vector<T> &get_taps() const noexcept {
     return taps;
   }
-  const std::vector<T>& get_state() const {
-    return delayline;
+
+  // Most recent sample first; the circular-buffer layout stays private.
+  [[nodiscard]] std::vector<T> get_state() const {
+    std::vector<T> result(state.size());
+    for (std::size_t i = 0; i < result.size(); ++i)
+      result[i] = state[(head + i) % state.size()];
+    return result;
   }
+
+  [[nodiscard]] cdouble response(double frequency, double fs = 1.0) const;
+
 private:
+  void clear_parameter_binding() noexcept {
+    this->params = nullptr;
+    this->infer_params = nullptr;
+    this->grads = nullptr;
+    bound_buffers.fill(nullptr);
+  }
+
+  void sync_parameter_buffers() noexcept {
+    if (this->params)
+      std::copy(taps.begin(), taps.end(), this->params);
+    if (this->infer_params)
+      std::copy(taps.begin(), taps.end(), this->infer_params);
+  }
+
   std::vector<T> taps;
-  std::vector<T> delayline;
+  std::vector<T> state;
+  std::size_t head = 0;
+  // Keep the last successful binding to roll back the base set_params preassignment.
+  std::array<T *, 3> bound_buffers{};
 };
 
-std::vector<float> 
-fir_lowpass_impl(std::size_t ntaps, float fc,
-                const std::vector<float>& w, bool norm=true);
+template <DspSampleT T = double>
+class IirFilter : public ParametricObject<T> {
+public:
+  using Base = ParametricObject<T>;
+  enum class Domain { Analog, Digital };
+  enum class Prototype { Butterworth, Chebyshev1 };
+  using Sos = std::array<double, 6>; // b0, b1, b2, a0, a1, a2
+  using Roots = std::vector<cdouble>;
 
-std::vector<float> 
-fir_highpass_impl(std::size_t ntaps, float fc,
-                  const std::vector<float>& w, bool norm=false);
+  IirFilter() = default; // digital identity
 
-std::vector<float> 
-fir_bandpass_impl(std::size_t ntaps, float f1, float f2,
-                  const std::vector<float>& w, bool norm=false);
-
-std::vector<float> 
-fir_bandstop_impl(std::size_t ntaps, float f1, float f2,
-                  const std::vector<float>& w, bool norm=true);
-  
-struct Zpk {
-  std::vector<cfloat> zeros;
-  std::vector<cfloat> poles;
-  float k;
-};
-
-struct BiquadPair {
-  cfloat p1, p2, z1, z2;
-};
-
-template <Number T>
-struct BiquadSection {
-  T a0{1}, a1{0}, a2{0};
-  T b0{1}, b1{0}, b2{0};
-
-  constexpr BiquadSection() noexcept = default;
-
-  constexpr BiquadSection(T a0, T a1, T a2, T b0, T b1, T b2) noexcept
-      : a0(a0), a1(a1), a2(a2),
-        b0(b0), b1(b1), b2(b2) {}
-
-  // Normalize the denominator leading coefficient without changing H(z).
-  // Runtime SOS filters require this form because the DF-II-T recurrence
-  // assumes a0 == 1.
-  [[nodiscard]] constexpr BiquadSection normalized_a0() const noexcept {
-    return {T(1), a1 / a0, a2 / a0,
-            b0 / a0, b1 / a0, b2 / a0};
+  explicit IirFilter(std::vector<Sos> sections) {
+    set_sos(std::move(sections));
   }
 
-  // This is useful only when comparing numerator shapes. It intentionally
-  // extracts b0 as an external gain, so do not pass the result to IirFilter.
-  [[nodiscard]] constexpr BiquadSection normalized_b0() const noexcept {
-    return {a0, a1, a2,
-            T(1), b1 / b0, b2 / b0};
+  template <typename ConfigT>
+    requires std::same_as<std::remove_cvref_t<ConfigT>, json>
+  explicit IirFilter(ConfigT &&config) : IirFilter(from_json(config)) {}
+
+  IirFilter(const IirFilter &other)
+      : domain(other.domain), zeros(other.zeros), poles(other.poles), gain(other.gain), delay(other.delay),
+        sos(other.sos), state(other.state) {}
+
+  IirFilter &operator=(const IirFilter &other) {
+    if (this != &other) {
+      IirFilter replacement(other);
+      zeros.swap(replacement.zeros);
+      poles.swap(replacement.poles);
+      sos.swap(replacement.sos);
+      state.swap(replacement.state);
+      domain = replacement.domain;
+      gain = replacement.gain;
+      delay = replacement.delay;
+      clear_parameter_binding();
+    }
+    return *this;
   }
-};
 
-template <Number T>
-struct BiquadState {
-  std::vector<T> s1;
-  std::vector<T> s2;
-  std::vector<T> out;
+  static IirFilter from_roots(Roots input_zeros, Roots input_poles, double input_gain,
+                              Domain input_domain = Domain::Digital);
+  static IirFilter butterworth(std::size_t order);
+  static IirFilter chebyshev1(std::size_t order, double ripple_db);
+  static IirFilter design(Prototype prototype, FilterType type, std::size_t order, double f1, double f2 = 0.0,
+                          double fs = 1.0, double ripple_db = 1.0);
 
-  explicit BiquadState(std::size_t num_sections = 0)
-      : s1(num_sections, T{}),
-        s2(num_sections, T{}),
-        out(num_sections, T{}) {}
+  static IirFilter from_json(const json &config) {
+    IirFilter filter;
+    filter.update_hyperparams(config);
+    return filter;
+  }
+
+  // Digital JSON stores normalized SOS; analog JSON stores finite roots and gain.
+  // Parameter buffers flatten digital SOS rows in b0,b1,b2,a0,a1,a2 order.
+  json get_hyperparams() const override;
+  void update_hyperparams(const json &config);
+  void set_params_impl(T *parameters, T *inference_params, T *gradients) override;
+  void init_params(float *full_precision) override;
+
+  std::size_t n_params() const override {
+    return 6 * sos.size();
+  }
+
+  // Analog transformations use rad/s and return independent, unbound objects.
+  [[nodiscard]] IirFilter lowpass(double cutoff) const;
+  [[nodiscard]] IirFilter highpass(double cutoff) const;
+  [[nodiscard]] IirFilter bandpass(double center, double bandwidth) const;
+  [[nodiscard]] IirFilter bandstop(double center, double bandwidth) const;
+  [[nodiscard]] IirFilter bilinear(double fs) const;
+  [[nodiscard]] IirFilter retune(FilterType type, double source_cutoff, double source_fs, double f1, double f2 = 0.0,
+                                 double fs = 1.0) const;
+  [[nodiscard]] static double prewarp(double frequency, double fs);
+  void set_sos(std::vector<Sos> sections);
 
   void reset() noexcept {
-    std::fill(s1.begin(), s1.end(), T{});
-    std::fill(s2.begin(), s2.end(), T{});
-    std::fill(out.begin(), out.end(), T{});
+    std::fill(state.begin(), state.end(), std::array<T, 2>{});
   }
-};
 
-// Owned SOS coefficient table.
-template <Number T>
-struct IirCoeffs {
-  std::vector<BiquadSection<T>> sections;
-
-  IirCoeffs() = default;
-  explicit IirCoeffs(std::size_t count) : sections(count) {}
-
-  IirCoeffs(const BiquadSection<T>* input, std::size_t count) {
-    if (input == nullptr && count != 0) {
-      throw std::invalid_argument("IirCoeffs: null section pointer");
+  T process(T input) {
+    require_domain(Domain::Digital);
+    using Scalar = typename scalar_of<T>::type;
+    for (std::size_t i = 0; i < sos.size(); ++i) {
+      const auto &row = sos[i];
+      const T output = static_cast<Scalar>(row[0]) * input + state[i][0];
+      const T feedforward = static_cast<Scalar>(row[1]) * input;
+      const T feedback = static_cast<Scalar>(row[4]) * output;
+      state[i][0] = feedforward - feedback + state[i][1];
+      state[i][1] = static_cast<Scalar>(row[2]) * input - static_cast<Scalar>(row[5]) * output;
+      input = output;
     }
-    sections.reserve(count);
-    for (std::size_t i = 0; i < count; ++i) {
-      append(input[i]);
-    }
+    return input;
   }
 
-  explicit IirCoeffs(const BiquadSection<T>& section) {
-    append(section);
+  void process(std::span<T> data) {
+    require_domain(Domain::Digital);
+    for (auto &sample : data)
+      sample = process(sample);
   }
 
-  explicit IirCoeffs(std::vector<BiquadSection<T>> input) {
-    sections.reserve(input.size());
-    for (const auto& section : input) {
-      append(section);
-    }
+  void process(std::vector<T> &data) {
+    process(std::span<T>(data));
   }
 
-  template <typename Container>
-  explicit IirCoeffs(const Container& input) {
-    sections.reserve(std::size(input));
-    for (const auto& section : input) {
-      append(section);
-    }
+  [[nodiscard]] Domain get_domain() const noexcept {
+    return domain;
   }
 
- private:
-  static BiquadSection<T> normalize(const BiquadSection<T>& section) {
-    using scalar_type = typename scalar_of<T>::type;
-    if (std::abs(section.a0) <= std::numeric_limits<scalar_type>::epsilon()) {
-      throw std::invalid_argument("IirCoeffs: a0 must not be zero");
-    }
-    return section.normalized_a0();
+  [[nodiscard]] const Roots &get_zeros() const noexcept {
+    return zeros;
   }
 
-  void append(const BiquadSection<T>& section) {
-    sections.push_back(normalize(section));
+  [[nodiscard]] const Roots &get_poles() const noexcept {
+    return poles;
   }
-};
 
-// Stateful executable SOS cascade.
-// owns both the immutable coefficients and the mutable delay registers.
-template <Number T>
-struct IirFilter {
-  IirCoeffs<T> coeffs;
-  BiquadState<T> state;
+  [[nodiscard]] double get_gain() const noexcept {
+    return gain;
+  }
 
-  explicit IirFilter(IirCoeffs<T> coeffs)
-      : coeffs(std::move(coeffs)), state(this->coeffs.sections.size()) {}
+  [[nodiscard]] std::size_t get_delay() const noexcept {
+    return delay;
+  }
 
-  void reset() noexcept {
-    state.reset();
+  [[nodiscard]] const std::vector<Sos> &get_sos() const noexcept {
+    return sos;
+  }
+
+  [[nodiscard]] const std::vector<std::array<T, 2>> &get_state() const noexcept {
+    return state;
   }
 
   [[nodiscard]] std::size_t get_num_sections() const noexcept {
-    return coeffs.sections.size();
+    return sos.size();
   }
+
+  [[nodiscard]] bool is_stable() const noexcept;
+  [[nodiscard]] cdouble evaluate(cdouble point) const;
+  [[nodiscard]] cdouble response(double frequency, double fs = 1.0) const;
+  void export_zpk(const fs::path &prefix) const;
+
+private:
+  void require_domain(Domain expected_domain) const;
+  void build_sos();
+  [[nodiscard]] IirFilter inverse_bilinear(double fs) const;
+
+  void clear_parameter_binding() noexcept {
+    this->params = nullptr;
+    this->infer_params = nullptr;
+    this->grads = nullptr;
+    bound_buffers.fill(nullptr);
+  }
+
+  void sync_parameter_buffers() noexcept {
+    for (std::size_t section = 0; section < sos.size(); ++section) {
+      for (std::size_t coefficient = 0; coefficient < 6; ++coefficient) {
+        const std::size_t index = 6 * section + coefficient;
+        const T value(sos[section][coefficient]);
+        if (this->params)
+          this->params[index] = value;
+        if (this->infer_params)
+          this->infer_params[index] = value;
+      }
+    }
+  }
+
+  Domain domain = Domain::Digital;
+  Roots zeros;
+  Roots poles;
+  double gain = 1.0;
+  std::size_t delay = 0;
+  std::vector<Sos> sos{{1.0, 0.0, 0.0, 1.0, 0.0, 0.0}};
+  std::vector<std::array<T, 2>> state{1};
+  std::array<T *, 3> bound_buffers{};
 };
 
-// Process one sample through a cascade of normalized SOS sections in
-// transposed direct form II. Despite the historical name
-// apply_biquad_sample, this operation processes the entire SOS cascade.
-template <Number T>
-T apply_sos_sample(IirFilter<T>& filter, T x) {
-  const std::size_t num_sections = filter.get_num_sections();
+class Stft {
+public:
+  using Spectrum = std::vector<std::vector<cdouble>>;
+  Stft(Window window, std::size_t hop_size);
+  // Complete frames only, no implicit padding. Short/empty input gives no frames.
+  [[nodiscard]] Spectrum analyze(std::span<const double> input) const;
+  // Covers (frames-1)*hop+window.size() samples; zero coverage returns zero.
+  [[nodiscard]] std::vector<double> synthesize(const Spectrum &spectra) const;
 
-  for (std::size_t i = 0; i < num_sections; ++i) {
-    const auto& section = filter.coeffs.sections[i];
-
-    const T y = section.b0 * x + filter.state.s1[i];
-
-    filter.state.s1[i] = section.b1 * x - section.a1 * y + filter.state.s2[i];
-    filter.state.s2[i] = section.b2 * x - section.a2 * y;
-    filter.state.out[i] = y;
-
-    x = y;
+  [[nodiscard]] const Window &window() const noexcept {
+    return analysis_window;
   }
-  return x;
-}
 
-template <Number T>
-void apply_sos_block(IirFilter<T>& filter, std::span<T> data) {
-  for (auto& x : data) {
-    x = apply_sos_sample(filter, x);
+  [[nodiscard]] std::size_t hop_size() const noexcept {
+    return hop;
   }
-}
 
-template <Number T>
-void apply_sos_block(IirFilter<T>& filter, std::vector<T>& data) {
-  apply_sos_block(filter, std::span<T>(data));
-}
-
-// Take a list of complex roots and "enforce real-coefficient pairing"
-// by collapsing conjugates into a single representative 
-// with positive imaginary part.
-std::vector<cfloat> 
-pair_conjugates (const std::vector<cfloat>& list);
-
-// Converts ZPK that in forms of biqaud pairs 
-// to biquad section coefficients
-template <Number T> 
-BiquadSection<T> 
-zpk_to_biquad (const BiquadPair& pairs, const float k) {
-
-  // Builds coefficients [1, - (x+y), x*y] from two roots
-  // assume they are both real roots or both conj-symm
-  auto poly_from_roots = [&](const cfloat& r1, const cfloat& r2) {
-    return std::array<float, 3>{ 
-      1.0f, 
-      -(r1 + r2).real(), 
-      (r1 * r2).real() 
-    };
-  };
-
-  auto num = poly_from_roots(pairs.z1, pairs.z2);
-  auto den = poly_from_roots(pairs.p1, pairs.p2);
-
-  return BiquadSection<T> {
-    static_cast<T>(den[0]),
-    static_cast<T>(den[1]),
-    static_cast<T>(den[2]),
-    static_cast<T>(k * num[0]),
-    static_cast<T>(k * num[1]),
-    static_cast<T>(k * num[2])
-  };
-}
-
-// Return closest index of closest root (real or complex) 
-// from a roots list.
-std::size_t 
-get_nearest_root (const std::vector<cfloat>& list, 
-                  const cfloat& val, bool must_real = true);
-
-// Converts a filter specified in zero-pole-gain (ZPK) form
-// into second-order sections (SOS), i.e. cascaded biquad filters
-// for improves numerical stability in IIR filters.
-template <Number T> 
-IirCoeffs<T> zpk_to_sos(const Zpk& filter);
-
-std::ostream& operator<< (std::ostream& os, const Zpk& zpk);
-
-Zpk butterworth(const std::size_t ntaps);
-Zpk chebyshev1(const std::size_t ntaps, const float rp);
-
-// Hold unique complex roots and their multiplicities
-struct RootInfo {
-  std::vector<cfloat> uniq;
-  std::vector<int> mult;
+private:
+  Window analysis_window;
+  std::size_t hop;
 };
 
-int plot_zpk(const Zpk& zpk,
-             const std::string& title = "ZPK",
-             const std::string& prefix = "plot_zpk.png",
-             const float tol=0.0001f);
+class WelchPsd {
+public:
+  enum class Scale { Density, Spectrum };
+  WelchPsd(Window window, std::size_t fft_size, std::size_t hop_size, double fs = 1.0, Scale scale = Scale::Density,
+           bool detrend = true, bool two_sided = false, bool average = true);
 
-RootInfo 
-uniq_roots(const std::vector<cfloat> &roots, const float tol = 1e-3);
+  template <DspSampleT T>
+  void estimate(std::span<const T> input) {
+    std::vector<cdouble> converted(input.begin(), input.end());
+    estimate_impl(converted, is_complex_v<T>);
+  }
 
+  template <DspSampleT T>
+  void estimate(const std::vector<T> &input) {
+    estimate(std::span<const T>(input));
+  }
 
-float f_prewarp(float freq, float fs);
+  [[nodiscard]] const std::vector<double> &frequencies() const noexcept {
+    return frequency_bins;
+  }
 
-Zpk bilinear(const Zpk& proto, const float fs);
+  [[nodiscard]] const std::vector<double> &power() const noexcept {
+    return power_values;
+  }
 
-Zpk iirlp2hp_s(const Zpk& proto, const float wc);
-Zpk iirlp2bp_s(const Zpk& proto, const float wc, const float bw);
-Zpk iirlp2bs_s(const Zpk& proto, const float wc, const float bw);
+  [[nodiscard]] double sample_rate() const noexcept {
+    return sample_rate_hz;
+  }
 
-Zpk iirlp2lp_z(const Zpk& proto, const float fc, 
-               const float fs, const float fc_new, 
-               const float fs_new);
+  [[nodiscard]] std::size_t frames() const noexcept {
+    return frame_count;
+  }
 
-Zpk iirlp2hp_z(const Zpk& proto, const float fc, 
-               const float fs, const float fc_new, 
-               const float fs_new);
+  void export_csv(const fs::path &prefix) const;
 
-Zpk iirlp2bp_z(const Zpk& proto, const float fc, 
-               const float fs, const float fc1_new1, 
-               const float fc1_new2, const float fs_new);              
+private:
+  void estimate_impl(std::span<const cdouble> input, bool complex_input);
+  Window analysis_window;
+  std::size_t fft_size;
+  std::size_t hop;
+  double sample_rate_hz;
+  Scale scaling;
+  bool detrend_mean;
+  bool return_two_sided;
+  bool average_segments;
+  std::vector<double> frequency_bins;
+  std::vector<double> power_values;
+  std::size_t frame_count = 0;
+};
 
-Zpk iirlp2bs_z(const Zpk& proto, const float fc, 
-               const float fs, const float fc1_new1, 
-               const float fc1_new2, const float fs_new);
-}  // namespace adptsysc
+template <DspSampleT T = double>
+class Correlation {
+public:
+  enum class Scale { None, Biased, Unbiased, Coefficient };
+
+  Correlation(std::span<const T> x, std::span<const T> y, int max_lag = -1, Scale scale = Scale::None,
+              bool positive_lags = false) {
+    if (x.empty() || y.empty() || x.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        y.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+      throw std::invalid_argument("Correlation: invalid input length");
+    if (scale != Scale::None && scale != Scale::Biased && scale != Scale::Unbiased && scale != Scale::Coefficient)
+      throw std::invalid_argument("Correlation: unknown scale");
+    const int nx = static_cast<int>(x.size());
+    const int ny = static_cast<int>(y.size());
+    const int size = std::max(nx, ny);
+    if (max_lag < -1 || max_lag >= size)
+      throw std::invalid_argument("Correlation: invalid max_lag");
+    int first = -(ny - 1);
+    int last = nx - 1;
+    if (max_lag >= 0) {
+      first = std::max(first, -max_lag);
+      last = std::min(last, max_lag);
+    }
+    if (positive_lags)
+      first = std::max(first, 0);
+    double norm = 1.0;
+    if (scale == Scale::Coefficient) {
+      double px = 0.0;
+      double py = 0.0;
+      for (const auto &value : x)
+        px += std::norm(value);
+      for (const auto &value : y)
+        py += std::norm(value);
+      norm = std::sqrt(px) * std::sqrt(py);
+      if (!(norm > 0.0) || !std::isfinite(norm))
+        throw std::invalid_argument("Correlation: invalid normalization energy");
+    }
+    using Scalar = typename scalar_of<T>::type;
+    for (int lag = first; lag <= last; ++lag) {
+      T sum{};
+      for (int n = std::max(0, lag); n < nx && n - lag < ny; ++n) {
+        if constexpr (is_complex_v<T>)
+          sum += x[n] * std::conj(y[n - lag]);
+        else
+          sum += x[n] * y[n - lag];
+      }
+      // Equal-length zero padding to max(nx,ny), matching the legacy convention.
+      const double divisor = scale == Scale::Biased ? size : scale == Scale::Unbiased ? size - std::abs(lag) : norm;
+      correlations.push_back(sum / static_cast<Scalar>(divisor));
+      lag_indices.push_back(lag);
+    }
+  }
+
+  explicit Correlation(std::span<const T> x, int max_lag = -1, Scale scale = Scale::None, bool positive_lags = false)
+      : Correlation(x, x, max_lag, scale, positive_lags) {}
+
+  [[nodiscard]] const std::vector<T> &values() const noexcept {
+    return correlations;
+  }
+
+  [[nodiscard]] const std::vector<int> &lags() const noexcept {
+    return lag_indices;
+  }
+
+private:
+  std::vector<T> correlations;
+  std::vector<int> lag_indices;
+};
+
+template <DspSampleT T = double>
+class YuleWalker {
+public:
+  // r[k] = E{x[n] conj(x[n-k])}. Solve R*a[1:p] = -r[1:p].
+  explicit YuleWalker(std::span<const T> correlation) {
+    if (correlation.empty() || !std::isfinite(std::real(correlation[0])) ||
+        std::abs(std::imag(correlation[0])) > 1e-10 || !(std::real(correlation[0]) > 0.0))
+      throw std::invalid_argument("YuleWalker: r[0] must be positive and real");
+    pred_coeffs = {T(1)};
+    pred_errors = {std::real(correlation[0])};
+    using Scalar = typename scalar_of<T>::type;
+    for (std::size_t order = 1; order < correlation.size(); ++order) {
+      T numerator = correlation[order];
+      for (std::size_t j = 1; j < order; ++j)
+        numerator += pred_coeffs[j] * correlation[order - j];
+      const T reflection = -numerator / static_cast<Scalar>(pred_errors.back());
+      const double error = pred_errors.back() * (1.0 - std::norm(reflection));
+      if (!(error > 0.0) || !std::isfinite(error))
+        throw std::invalid_argument("YuleWalker: correlation must be positive definite");
+      auto next = pred_coeffs;
+      next.push_back(reflection);
+      for (std::size_t j = 1; j < order; ++j) {
+        if constexpr (is_complex_v<T>)
+          next[j] += reflection * std::conj(pred_coeffs[order - j]);
+        else
+          next[j] += reflection * pred_coeffs[order - j];
+      }
+      pred_coeffs.swap(next);
+      refl_coeffs.push_back(reflection);
+      pred_errors.push_back(error);
+    }
+  }
+
+  [[nodiscard]] const std::vector<T> &coefficients() const noexcept {
+    return pred_coeffs;
+  }
+
+  [[nodiscard]] const std::vector<T> &reflections() const noexcept {
+    return refl_coeffs;
+  }
+
+  [[nodiscard]] const std::vector<double> &errors() const noexcept {
+    return pred_errors;
+  }
+
+private:
+  std::vector<T> pred_coeffs;
+  std::vector<T> refl_coeffs;
+  std::vector<double> pred_errors;
+};
+
+template <typename T>
+Eigen::Map<const Eigen::VectorX<T>> map_vector_to_eigen(const std::vector<T> &v) {
+  return Eigen::Map<const Eigen::VectorX<T>>(v.data(), v.size());
+}
+
+template <std::floating_point T>
+std::vector<T> linspace(T start, T end, std::size_t size) {
+  std::vector<T> output(size, start);
+  if (size < 2)
+    return output;
+  for (std::size_t i = 0; i + 1 < size; ++i)
+    output[i] = start + (end - start) * (static_cast<T>(i) / static_cast<T>(size - 1));
+  output.back() = end;
+  return output;
+}
+
+template <DspSampleT T>
+std::vector<T> fftshift_1d(const std::vector<T> &input) {
+  auto result = input;
+  std::rotate(result.begin(), result.begin() + (result.size() + 1) / 2, result.end());
+  return result;
+}
+
+template <DspSampleT T>
+std::vector<T> ifftshift_1d(const std::vector<T> &input) {
+  auto result = input;
+  std::rotate(result.begin(), result.begin() + result.size() / 2, result.end());
+  return result;
+}
+
+template <std::floating_point T = double>
+class ArProcess {
+public:
+  ArProcess(std::vector<T> coefficients, T noise_variance, std::optional<uint64_t> seed = std::nullopt);
+  T process();
+  std::vector<T> generate(std::size_t count);
+  void reset();
+  void reset(uint64_t seed);
+
+  [[nodiscard]] const std::vector<T> &coefficients() const noexcept {
+    return coeffs;
+  }
+
+  [[nodiscard]] std::vector<T> get_state() const;
+
+private:
+  std::vector<T> coeffs;
+  std::vector<T> state;
+  std::size_t head = 0;
+  uint64_t seed;
+  std::mt19937_64 rng;
+  std::normal_distribution<T> innovation;
+};
+
+// Source-compatible adapter; new code can keep an ArProcess object between blocks.
+template <std::floating_point T>
+std::vector<T> ar_process(std::span<const T> a, T noise_var, int count, std::optional<uint64_t> seed = std::nullopt) {
+  if (count < 0)
+    throw std::invalid_argument("ar_process: count must not be negative");
+  return ArProcess<T>(std::vector<T>(a.begin(), a.end()), noise_var, seed).generate(static_cast<std::size_t>(count));
+}
+} // namespace adptsysc

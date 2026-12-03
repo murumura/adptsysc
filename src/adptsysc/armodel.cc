@@ -5,9 +5,7 @@ namespace adptsysc {
 
 // a[1..p], AR coefficients
 template <typename T>
-std::vector<T>
-ar_process(std::span<const T> a, T noise_var, 
-           int N, std::optional<uint64_t> seed) {
+std::vector<T> ar_process(std::span<const T> a, T noise_var, int N, std::optional<uint64_t> seed) {
   const int p = static_cast<int>(a.size());
   if (noise_var <= T(0))
     throw std::invalid_argument("Noise variance must be positive");
@@ -25,7 +23,7 @@ ar_process(std::span<const T> a, T noise_var,
   for (int n = p; n < N; ++n) {
     T sum = T(0);
     for (int k = 1; k <= p; ++k)
-      sum += a[k-1] * x[n-k];
+      sum += a[k - 1] * x[n - k];
 
     x[n] = -sum + dist(rng);
   }
@@ -33,5 +31,4 @@ ar_process(std::span<const T> a, T noise_var,
   return x;
 }
 
-
-}  // namespace adptsysc
+} // namespace adptsysc

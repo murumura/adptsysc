@@ -67,7 +67,7 @@ TEST(AdaptiveTypeTest, ComplexWorkTypeUsesRealLearningAndAnalysisScalars) {
 
 TEST(AdaptiveOptimizerFactoryTest, CreatesPolymorphicOptimizerWithoutReinterpretCast) {
   auto optimizer = make_optimizer<float>(json{{"otype", "lms"}, {"mu", 0.05f}});
-  EXPECT_NE(dynamic_cast<LMSOptimizer<float>*>(optimizer.get()), nullptr);
+  EXPECT_NE(dynamic_cast<LMSOptimizer<float> *>(optimizer.get()), nullptr);
   EXPECT_NEAR(optimizer->get_step_size(), 0.05f, 1e-6f);
 }
 
@@ -81,7 +81,7 @@ protected:
 
   void SetUp() override {
     filter = std::make_unique<adptsysc::LMSFilter<float, float>>(n_taps);
-    
+
     json opt_params;
     opt_params["otype"] = "LMS";
     opt_params["mu"] = mu;
@@ -94,7 +94,7 @@ protected:
 TEST_F(LMSFilterTest, InitializationTest) {
   EXPECT_EQ(filter->get_n_weights(), n_taps);
   EXPECT_EQ(optimizer->get_n_weights(), n_taps);
-  
+
   auto weights = filter->train_weights();
   for (int i = 0; i < weights.size(); ++i) {
     EXPECT_NEAR(weights[i], 0.0f, 1e-6f);
@@ -129,7 +129,7 @@ TEST_F(LMSFilterTest, ConvergenceTest) {
   for (int i = 0; i < iterations; ++i) {
     // Generate random input vector
     Eigen::VectorXf x = Eigen::VectorXf::Random(n_taps);
-    
+
     // Generate desired signal from target system
     float d = target_w.dot(x);
 
@@ -154,7 +154,7 @@ TEST_F(LMSFilterTest, ConvergenceTest) {
   // Verify that the Mean Square Error has decayed significantly
   float initial_mse = std::accumulate(error_sq.begin(), error_sq.begin() + 20, 0.0f) / 20.0f;
   float final_mse = std::accumulate(error_sq.end() - 20, error_sq.end(), 0.0f) / 20.0f;
-  
+
   EXPECT_LT(final_mse, initial_mse * 0.001f);
 }
 
@@ -171,9 +171,9 @@ TEST_F(LMSFilterTest, HyperparameterTest) {
 
 TEST_F(LMSFilterTest, ResetTest) {
   filter->train_weights().setConstant(1.0f);
-  
+
   filter->reset();
-  
+
   auto weights = filter->train_weights();
   for (int i = 0; i < weights.size(); ++i) {
     EXPECT_EQ(weights[i], 0.0f);
@@ -187,12 +187,8 @@ class APAOptimizerTest : public ::testing::Test {
 protected:
   void SetUp() override {
     // Define hyperparameters in JSON
-    config = {
-      {"mu", 0.5},
-      {"gamma", 1e-4},
-      {"P", 2}
-    };
-    
+    config = {{"mu", 0.5}, {"gamma", 1e-4}, {"P", 2}};
+
     n_weights = 4;
     optimizer = std::make_unique<APAOptimizer<float, float, float>>(config);
     optimizer->allocate(n_weights);
@@ -203,12 +199,11 @@ protected:
   std::unique_ptr<APAOptimizer<float, float, float>> optimizer;
 };
 
-
 TEST_F(APAOptimizerTest, InitializationTest) {
   EXPECT_EQ(optimizer->get_n_weights(), n_weights);
   EXPECT_EQ(optimizer->get_n_iterations(), 0);
   EXPECT_NEAR(optimizer->get_step_size(), 0.5f, 1e-6);
-  
+
   auto params = optimizer->get_hyperparams();
   EXPECT_EQ(params["P"], 2);
 }
@@ -216,10 +211,10 @@ TEST_F(APAOptimizerTest, InitializationTest) {
 TEST_F(APAOptimizerTest, ResetTest) {
   Eigen::VectorXf x = Eigen::VectorXf::Random(n_weights);
   AFStepState<float> state{x, 1.0f};
-  
+
   Eigen::VectorXf w_acc = Eigen::VectorXf::Zero(n_weights);
   optimizer->step_update(state, w_acc);
-  
+
   EXPECT_EQ(optimizer->get_n_iterations(), 1);
   optimizer->reset();
   EXPECT_EQ(optimizer->get_n_iterations(), 0);
@@ -232,34 +227,29 @@ TEST_F(APAOptimizerTest, ResetTest) {
 TEST_F(APAOptimizerTest, ConvergenceTest) {
   Eigen::VectorXf w_opt(n_weights);
   w_opt << 0.5f, -0.2f, 0.1f, 0.8f;
-  
+
   Eigen::VectorXf w_acc = Eigen::VectorXf::Zero(n_weights);
 
   for (int i = 0; i < 100; ++i) {
     Eigen::VectorXf x = Eigen::VectorXf::Random(n_weights);
     AFStepState<float> state{x, w_opt.dot(x)};
-    
+
     optimizer->step_update(state, w_acc);
   }
-  
+
   for (int i = 0; i < n_weights; ++i) {
     EXPECT_NEAR(w_acc[i], w_opt[i], 1e-2);
   }
 }
 
 TEST_F(APAOptimizerTest, UpdateHyperparamsTest) {
-  json new_config = {
-    {"mu", 0.1f},
-    {"gamma", 0.01f},
-    {"projection_order", 3}
-  };
+  json new_config = {{"mu", 0.1f}, {"gamma", 0.01f}, {"projection_order", 3}};
   optimizer->update_hyperparams(new_config);
   EXPECT_NEAR(optimizer->get_step_size(), 0.1f, 1e-6);
   auto params = optimizer->get_hyperparams();
   EXPECT_NEAR(params["gamma"].get<float>(), 0.01f, 1e-6);
   EXPECT_EQ(params["P"].get<std::size_t>(), 3);
 }
-
 
 /**
  * @brief Tests the faithful Diniz-style simplified SM-PUAP optimizer.
@@ -268,13 +258,13 @@ class SMPUAPOptimizerTest : public ::testing::Test {
 protected:
   void SetUp() override {
     config = {
-      {"otype", "sm_puap"},
-      {"mu", 1.0f},
-      {"gamma_bar", 0.25f},
-      {"delta", 0.0f},
-      {"P", 0},
-      {"max_update", 2},
-      {"selector_mode", "topEnergy"},
+        {"otype", "sm_puap"},
+        {"mu", 1.0f},
+        {"gamma_bar", 0.25f},
+        {"delta", 0.0f},
+        {"P", 0},
+        {"max_update", 2},
+        {"selector_mode", "topEnergy"},
     };
 
     n_weights = 4;
@@ -320,7 +310,7 @@ TEST_F(SMPUAPOptimizerTest, TopEnergyP0MatchesPartialSMNLMSBoundaryUpdate) {
   EXPECT_NEAR(optimizer->get_update_rate(), 1.0f, 1e-6f);
   EXPECT_NEAR(optimizer->get_last_mu_sm(), 0.75f, 1e-6f);
 
-  const auto& mask = optimizer->get_last_selected_mask();
+  const auto &mask = optimizer->get_last_selected_mask();
   ASSERT_EQ(mask.size(), 4);
   EXPECT_FLOAT_EQ(mask[0], 1.0f);
   EXPECT_FLOAT_EQ(mask[1], 1.0f);
@@ -343,11 +333,7 @@ TEST_F(SMPUAPOptimizerTest, DoesNotUpdateInsideMembershipBound) {
 
 TEST(SMPUAPOptimizerStandaloneTest, ExternalSelectorMatchesPythonMaskSemantics) {
   json config = {
-    {"gamma_bar", 0.0f},
-    {"delta", 0.0f},
-    {"P", 0},
-    {"max_update", 1},
-    {"selector_mode", "external"},
+      {"gamma_bar", 0.0f}, {"delta", 0.0f}, {"P", 0}, {"max_update", 1}, {"selector_mode", "external"},
   };
 
   SMPUAPOptimizer<float, float, float> optimizer(config);
@@ -374,11 +360,7 @@ TEST(SMPUAPOptimizerStandaloneTest, ComplexP0LandsOnSetMembershipBoundary) {
   using Complex = std::complex<double>;
 
   json config = {
-    {"gamma_bar", 0.2},
-    {"delta", 0.0},
-    {"P", 0},
-    {"max_update", 2},
-    {"selector_mode", "topEnergy"},
+      {"gamma_bar", 0.2}, {"delta", 0.0}, {"P", 0}, {"max_update", 2}, {"selector_mode", "topEnergy"},
   };
 
   SMPUAPOptimizer<Complex, Complex, Complex> optimizer(config);
@@ -400,26 +382,26 @@ TEST(SMPUAPOptimizerStandaloneTest, ComplexP0LandsOnSetMembershipBoundary) {
 
 TEST(SMPUAPOptimizerStandaloneTest, FactoryCreatesSMPUAPOptimizer) {
   auto optimizer = make_optimizer<float>(json{
-    {"otype", "sm_puap"},
-    {"P", 0},
-    {"max_update", 2},
+      {"otype", "sm_puap"},
+      {"P", 0},
+      {"max_update", 2},
   });
 
-  EXPECT_NE(dynamic_cast<SMPUAPOptimizer<float>*>(optimizer.get()), nullptr);
+  EXPECT_NE(dynamic_cast<SMPUAPOptimizer<float> *>(optimizer.get()), nullptr);
 }
 
 // Tests behavior with projection order P=0 (should behave like NLMS).
 TEST_F(APAOptimizerTest, ProjectionOrderZeroTest) {
   json p0_config = {{"P", 0}, {"mu", 1.0f}};
   optimizer->update_hyperparams(p0_config);
-  
+
   Eigen::VectorXf w_acc = Eigen::VectorXf::Zero(n_weights);
   Eigen::VectorXf x = Eigen::VectorXf::Ones(n_weights); // norm squared = n_weights
   AFStepState<float> state{x, 1.0f};
-  
+
   // One step update
   optimizer->step_update(state, w_acc);
-  
+
   // For P=0, update is roughly (mu * e * x) / (x'x + gamma)
   // Here e = 1 - 0 = 1. Update = (1 * 1 * ones) / (4 + 1e-4)
   float expected_val = 1.0f / (static_cast<float>(n_weights) + 1e-4f);
@@ -435,8 +417,8 @@ TEST(SignUtilsTest, ScalarRealSign) {
 
 TEST(SignUtilsTest, ScalarComplexSign) {
   using namespace std::complex_literals;
-  
-  // Case: Positive Real 
+
+  // Case: Positive Real
   // conj(1.0 + 0.0i) / 1.0 = 1.0
   EXPECT_EQ(get_scalar_sign(1.0 + 0.0i), 1.0 + 0.0i);
 
@@ -462,10 +444,10 @@ TEST(SignUtilsTest, ScalarComplexSign) {
 TEST(SignUtilsTest, VectorRealSign) {
   Eigen::VectorXd v(4);
   v << 5.0, -2.0, 0.0, 1e-20;
-  
+
   Eigen::VectorXd expected(4);
   expected << 1.0, -1.0, 0.0, 0.0;
-  
+
   Eigen::VectorXd result = get_vector_sign(v);
   EXPECT_TRUE(result.isApprox(expected));
 }
@@ -474,12 +456,12 @@ TEST(SignUtilsTest, VectorComplexSign) {
   using C = std::complex<double>;
   Eigen::VectorXcd v(3);
   v << C(3.0, 4.0), C(0.0, 0.0), C(-1.0, 0.0);
-  
+
   // Note: get_vector_sign uses x[i]/mag for complex (Standard sign)
   // whereas scalar_sign uses conj(x)/mag (Diniz sign) per your provided code
   Eigen::VectorXcd expected(3);
   expected << C(0.6, 0.8), C(0.0, 0.0), C(-1.0, 0.0);
-  
+
   Eigen::VectorXcd result = get_vector_sign(v);
   EXPECT_TRUE(result.isApprox(expected));
 }
@@ -496,7 +478,7 @@ class RLSFilterTest : public ::testing::Test {
 protected:
   const std::size_t n_taps = 4;
   const float lambda = 0.995f;
-  const float delta  = 0.1f;
+  const float delta = 0.1f;
 
   std::unique_ptr<adptsysc::RLSFilter<float, float>> filter;
   std::unique_ptr<adptsysc::AdaptiveOptimizer<float>> optimizer;
@@ -505,9 +487,9 @@ protected:
     filter = std::make_unique<adptsysc::RLSFilter<float, float>>(n_taps);
 
     json opt_params;
-    opt_params["otype"]  = "RLS";
+    opt_params["otype"] = "RLS";
     opt_params["lambda"] = lambda;
-    opt_params["delta"]  = delta;
+    opt_params["delta"] = delta;
 
     optimizer = adptsysc::make_optimizer<float>(opt_params);
 
@@ -541,7 +523,7 @@ TEST_F(RLSFilterTest, ConvergenceTest) {
   Eigen::VectorXf target_w(n_taps);
   target_w << 0.8f, 0.2f, 0.0f, 0.0f;
 
-  const int iterations = 200;  // RLS needs far fewer
+  const int iterations = 200; // RLS needs far fewer
   std::vector<float> error_sq;
 
   for (int i = 0; i < iterations; ++i) {
@@ -566,13 +548,11 @@ TEST_F(RLSFilterTest, ConvergenceTest) {
     EXPECT_NEAR(final_weights[i], target_w[i], 0.01f);
   }
 
-  float initial_mse =
-    std::accumulate(error_sq.begin(), error_sq.begin() + 20, 0.0f) / 20.0f;
+  float initial_mse = std::accumulate(error_sq.begin(), error_sq.begin() + 20, 0.0f) / 20.0f;
 
-  float final_mse =
-    std::accumulate(error_sq.end() - 20, error_sq.end(), 0.0f) / 20.0f;
+  float final_mse = std::accumulate(error_sq.end() - 20, error_sq.end(), 0.0f) / 20.0f;
 
-  EXPECT_LT(final_mse, initial_mse * 1e-4f);  // stricter than LMS
+  EXPECT_LT(final_mse, initial_mse * 1e-4f); // stricter than LMS
 }
 
 TEST_F(RLSFilterTest, FastConvergenceTest) {
@@ -601,10 +581,7 @@ TEST_F(RLSFilterTest, FastConvergenceTest) {
 }
 
 TEST_F(RLSFilterTest, HyperparameterTest) {
-  json params = {
-    {"lambda", 0.99f},
-    {"delta", 0.2f}
-  };
+  json params = {{"lambda", 0.99f}, {"delta", 0.2f}};
 
   optimizer->update_hyperparams(params);
 

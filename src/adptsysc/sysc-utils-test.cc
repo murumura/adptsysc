@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <limits>
 #include <sysc/datatypes/fx/sc_fixed.h>
 #include <sysc/datatypes/fx/sc_ufixed.h>
 
@@ -22,6 +23,14 @@ struct TestUnsignedArch {
   static constexpr int fx_word_bits = 8;
   static constexpr int fx_integer_bits = 4;
   static constexpr int fx_frac_bits = 4;
+  static constexpr bool fx_signed = false;
+};
+
+struct TestUnsignedFractionArch {
+  using Fxpt_T = sc_dt::sc_ufixed<8, 3>;
+  static constexpr int fx_word_bits = 8;
+  static constexpr int fx_integer_bits = 3;
+  static constexpr int fx_frac_bits = 5;
   static constexpr bool fx_signed = false;
 };
 
@@ -96,17 +105,13 @@ TEST(SyscFxUtils, SignedFixedHexWordMoreValues) {
 }
 
 TEST(SyscFxUtils, SignedFixedBinWordMoreValues) {
-  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(0.0f),
-            "0000000000000000");
+  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(0.0f), "0000000000000000");
 
-  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(1.0f),
-            "0000000000010000");
+  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(1.0f), "0000000000010000");
 
-  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(-1.0f),
-            "1111111111110000");
+  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(-1.0f), "1111111111110000");
 
-  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(-1.5f),
-            "1111111111101000");
+  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(-1.5f), "1111111111101000");
 }
 
 // -----------------------------------------------------------------------------
@@ -115,45 +120,27 @@ TEST(SyscFxUtils, SignedFixedBinWordMoreValues) {
 
 TEST(SyscFxUtils, HexRoundTripSigned) {
   const std::vector<double> values = {
-      0.0,
-      0.25,
-      1.0,
-      1.25,
-      7.5,
-      -0.25,
-      -1.0,
-      -1.25,
-      -7.5,
+      0.0, 0.25, 1.0, 1.25, 7.5, -0.25, -1.0, -1.25, -7.5,
   };
 
   for (double v : values) {
     const std::string word = archval_to_syscfx_hexword<TestArch>(v);
     auto q = archsyscfx_from_hexword<TestArch>(word);
 
-    EXPECT_NEAR(static_cast<double>(q), v, 1e-9)
-        << "word=" << word << " value=" << v;
+    EXPECT_NEAR(static_cast<double>(q), v, 1e-9) << "word=" << word << " value=" << v;
   }
 }
 
 TEST(SyscFxUtils, BinRoundTripSigned) {
   const std::vector<double> values = {
-      0.0,
-      0.25,
-      1.0,
-      1.25,
-      7.5,
-      -0.25,
-      -1.0,
-      -1.25,
-      -7.5,
+      0.0, 0.25, 1.0, 1.25, 7.5, -0.25, -1.0, -1.25, -7.5,
   };
 
   for (double v : values) {
     const std::string word = archval_to_syscfx_binword<TestArch>(v);
     auto q = archsyscfx_from_binword<TestArch>(word);
 
-    EXPECT_NEAR(static_cast<double>(q), v, 1e-9)
-        << "word=" << word << " value=" << v;
+    EXPECT_NEAR(static_cast<double>(q), v, 1e-9) << "word=" << word << " value=" << v;
   }
 }
 
@@ -166,8 +153,8 @@ TEST(SyscFxUtils, HexInputAcceptsPrefix) {
 }
 
 TEST(SyscFxUtils, HexWordBeginningWithZeroBIsNotABinaryPrefix) {
-  // 0b00 is a valid four-digit hexadecimal Q12.4 word representing 11.0.
-  EXPECT_NEAR(static_cast<double>(archsyscfx_from_hexword<TestArch>("0b00")), 11.0, 1e-9);
+  // 0x0b00 / 2^4 = 176 in Q12.4; the digits 0b are part of the hex word.
+  EXPECT_NEAR(static_cast<double>(archsyscfx_from_hexword<TestArch>("0b00")), 176.0, 1e-9);
   EXPECT_EQ(parse_word_u64("0b00", 16), 0x0b00u);
   EXPECT_THROW(parse_word_u64("0b0z", 16), std::invalid_argument);
 }
@@ -190,6 +177,14 @@ TEST(SyscFxUtils, UnsignedFixedHexWord) {
   EXPECT_EQ(archval_to_syscfx_hexword<TestUnsignedArch>(1.0f), "10");
   EXPECT_EQ(archval_to_syscfx_hexword<TestUnsignedArch>(1.25f), "14");
   EXPECT_EQ(archval_to_syscfx_hexword<TestUnsignedArch>(15.5f), "f8");
+}
+
+TEST(SyscFxUtils, UnsignedStoredWordsPreserveNonNibbleFractionalBits) {
+  EXPECT_EQ(archval_to_syscfx_binword<TestUnsignedFractionArch>(1.25), "00101000");
+  EXPECT_EQ(archval_to_syscfx_hexword<TestUnsignedFractionArch>(1.25), "28");
+  EXPECT_EQ(archval_to_syscfx_hexword<TestUnsignedFractionArch>(7.96875), "ff");
+  const auto restored = archsyscfx_from_hexword<TestUnsignedFractionArch>("28");
+  EXPECT_DOUBLE_EQ(restored.to_double(), 1.25);
 }
 
 TEST(SyscFxUtils, UnsignedHexWordToArchFx) {
@@ -253,7 +248,12 @@ TEST(SyscFxUtils, ComplexFromArchSyscFx) {
 }
 
 TEST(SyscFxUtils, VectorFromArchSyscFx) {
-  std::vector<float> in = {0.0f, 1.25f, -1.25f, 1.20f,};
+  std::vector<float> in = {
+      0.0f,
+      1.25f,
+      -1.25f,
+      1.20f,
+  };
 
   auto q = vec_from_archsyscfx<TestArch>(in);
 
@@ -266,9 +266,9 @@ TEST(SyscFxUtils, VectorFromArchSyscFx) {
 
 TEST(SyscFxUtils, ComplexVectorFromArchSyscFx) {
   std::vector<std::complex<float>> in = {
-    {1.25f, -1.25f},
-    {0.50f, -0.50f},
-    {1.20f, -1.20f},
+      {1.25f, -1.25f},
+      {0.50f, -0.50f},
+      {1.20f, -1.20f},
   };
 
   auto q = cmplxvec_from_archsyscfx<TestArch>(in);
@@ -282,7 +282,8 @@ TEST(SyscFxUtils, ComplexVectorFromArchSyscFx) {
   EXPECT_NEAR(q[1].imag(), -0.50f, 1e-6f);
 
   EXPECT_NEAR(q[2].real(), 1.1875f, 1e-6f);
-  EXPECT_NEAR(q[2].imag(), -1.1875f, 1e-6f);
+  // SC_TRN rounds toward negative infinity: floor(-1.20 * 16) / 16 = -1.25.
+  EXPECT_NEAR(q[2].imag(), -1.25f, 1e-6f);
 }
 
 // -----------------------------------------------------------------------------
@@ -290,8 +291,7 @@ TEST(SyscFxUtils, ComplexVectorFromArchSyscFx) {
 // -----------------------------------------------------------------------------
 
 TEST(SyscFxUtils, WordLengthsMatchArchWidth) {
-  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(1.25f).size(),
-            static_cast<std::size_t>(TestArch::fx_word_bits));
+  EXPECT_EQ(archval_to_syscfx_binword<TestArch>(1.25f).size(), static_cast<std::size_t>(TestArch::fx_word_bits));
 
   EXPECT_EQ(archval_to_syscfx_binword<TestUnsignedArch>(1.25f).size(),
             static_cast<std::size_t>(TestUnsignedArch::fx_word_bits));
@@ -310,6 +310,71 @@ TEST(SyscFxUtils, RejectsUnsupportedInputBase) {
   EXPECT_THROW((void)archsyscfx_from_word<TestArch>("10", 10), std::invalid_argument);
 }
 
-}  // namespace
+} // namespace
 
-}  // namespace adptsysc
+TEST(SharedBitUtils, HandlesZeroPowersAndMaximumSize) {
+  EXPECT_EQ(ceil_log2(0), 0u);
+  EXPECT_EQ(ceil_log2(1), 0u);
+  EXPECT_FALSE(is_pow2(0));
+  EXPECT_TRUE(is_pow2(1));
+  constexpr unsigned bits = std::numeric_limits<std::size_t>::digits;
+  for (unsigned bit = 1; bit < bits; ++bit) {
+    const std::size_t power = std::size_t{1} << bit;
+    EXPECT_EQ(ceil_log2(power), bit);
+    EXPECT_EQ(ceil_log2(power + 1), bit + 1);
+    EXPECT_TRUE(is_pow2(power));
+    EXPECT_FALSE(is_pow2(power + 1));
+  }
+  EXPECT_EQ(ceil_log2(std::numeric_limits<std::size_t>::max()), bits);
+}
+
+TEST(SharedBitUtils, WrappingPreservesSignedRangeAndResidue) {
+  static_assert(std::is_same_v<decltype(wrap_to_width(std::int64_t{}, 8)), std::int64_t>);
+  for (unsigned width = 1; width <= 12; ++width) {
+    const std::int64_t modulus = std::int64_t{1} << width;
+    const std::int64_t half = modulus / 2;
+    for (std::int64_t value = -4097; value <= 4097; ++value) {
+      const auto wrapped = integer_wrap(value, width);
+      ASSERT_GE(wrapped, -half);
+      ASSERT_LT(wrapped, half);
+      ASSERT_EQ((value - wrapped) % modulus, 0);
+      ASSERT_EQ(signext_u64(static_cast<std::uint64_t>(value), width), wrapped);
+    }
+  }
+  const auto minimum = std::numeric_limits<std::int64_t>::min();
+  EXPECT_EQ(wrap_to_width(minimum, 0), minimum);
+  EXPECT_EQ(wrap_to_width(minimum, 64), minimum);
+  EXPECT_EQ(wrap_to_width(minimum, 128), minimum);
+  EXPECT_EQ(integer_wrap(minimum, 63), 0);
+  EXPECT_EQ(signext_u64(std::uint64_t{1} << 63, 64), minimum);
+}
+
+#if defined(__SIZEOF_INT128__)
+TEST(SharedBitUtils, RetainsWideAccumulatorsAndExactGrowth) {
+  static_assert(std::is_same_v<decltype(wrap_to_width(WideInt{}, 8)), WideInt>);
+  constexpr WideUInt high = WideUInt{1} << 100;
+  static_assert(ceil_log2(high) == 100);
+  static_assert(ceil_log2(high + 1) == 101);
+  constexpr WideInt value = static_cast<WideInt>(high) + 255;
+  static_assert(wrap_to_width(value, 102) == value);
+  EXPECT_EQ(static_cast<std::int64_t>(wrap_to_width(value, 8)), -1);
+  EXPECT_EQ(static_cast<std::int64_t>(wrap_to_width(-value, 8)), 1);
+}
+#endif
+
+TEST(SharedValidation, PreservesExceptionCategories) {
+  EXPECT_NO_THROW(require_arg(true, "valid"));
+  EXPECT_THROW(require_arg(false, "invalid argument"), std::invalid_argument);
+  EXPECT_THROW(require_runtime(false, "runtime failure"), std::runtime_error);
+  EXPECT_THROW(require<std::logic_error>(false, "invalid state"), std::logic_error);
+}
+
+TEST(SharedStrings, ConvertsAndComparesCase) {
+  EXPECT_EQ(to_lower("AbC_12"), "abc_12");
+  EXPECT_EQ(to_upper("AbC_12"), "ABC_12");
+  EXPECT_TRUE(eq_nocase("HanN", "hann"));
+  EXPECT_FALSE(eq_nocase("hann", "hanning"));
+  EXPECT_EQ(to_lower(""), "");
+}
+
+} // namespace adptsysc

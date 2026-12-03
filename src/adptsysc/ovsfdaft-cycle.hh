@@ -13,8 +13,7 @@
 namespace adptsysc {
 
 template <typename E>
-class OverlapSaveFdafCycle : public ObjectWithMutableHyperparams,
-                             public sc_core::sc_module {
+class OverlapSaveFdafCycle : public ObjectWithMutableHyperparams, public sc_core::sc_module {
 public:
   using T = typename E::Fxpt_T;
   using CxT = ComplexPlain<T>;
@@ -35,25 +34,29 @@ public:
   sc_core::sc_out<bool> out_last{"out_last"};
   sc_core::sc_out<bool> busy{"busy"};
 
-  static std::unique_ptr<OverlapSaveFdafCycle<E>>
-  create(Context<E>& ctx,
-         sc_core::sc_module_name name,
-         std::size_t filter_ncoeff = E::filter_ncoeff,
-         const T* initptr = nullptr);
+  static std::unique_ptr<OverlapSaveFdafCycle<E>> create(Context<E> &ctx, sc_core::sc_module_name name,
+                                                         std::size_t filter_ncoeff = E::filter_ncoeff,
+                                                         const T *initptr = nullptr);
 
-  static bool run_testbench(Context<E>& ctx);
+  static bool run_testbench(Context<E> &ctx);
 
-  OverlapSaveFdafCycle(Context<E>& ctx,
-                       sc_core::sc_module_name name,
-                       std::size_t filter_ncoeff,
-                       const T* initptr = nullptr);
+  OverlapSaveFdafCycle(Context<E> &ctx, sc_core::sc_module_name name, std::size_t filter_ncoeff,
+                       const T *initptr = nullptr);
 
-  void update_hyperparams(const json& params) override;
+  void update_hyperparams(const json &params) override;
   json get_hyperparams() const override;
 
-  std::size_t get_filter_ncoeff() const { return filter_ncoeff; }
-  std::size_t get_fftsize() const { return fft_size; }
-  std::size_t get_block_size() const { return block_size; }
+  std::size_t get_filter_ncoeff() const {
+    return filter_ncoeff;
+  }
+
+  std::size_t get_fftsize() const {
+    return fft_size;
+  }
+
+  std::size_t get_block_size() const {
+    return block_size;
+  }
 
 private:
   enum class State {
@@ -80,7 +83,7 @@ private:
     FINISH_BLOCK,
   };
 
-  Context<E>& ctx;
+  Context<E> &ctx;
   std::size_t filter_ncoeff = 0;
   std::size_t fft_size = 0;
   std::size_t block_size = 0;
@@ -117,8 +120,8 @@ private:
   bool output_presented = false;
   std::size_t block_count = 0;
 
-  std::vector<CxT>* fft_send_vec = nullptr;
-  std::vector<CxT>* fft_recv_vec = nullptr;
+  std::vector<CxT> *fft_send_vec = nullptr;
+  std::vector<CxT> *fft_recv_vec = nullptr;
   bool fft_inverse_mode = false;
   State fft_next_state = State::COLLECT;
 
@@ -138,19 +141,15 @@ private:
 
   State state = State::INIT_W_PREP;
 
-  static CxT cmul(const CxT& a, const CxT& b);
-  static CxT conj_mul(const CxT& a, const CxT& b);
+  static CxT cmul(const CxT &a, const CxT &b);
+  static CxT conj_mul(const CxT &a, const CxT &b);
 
   void validate_config() const;
   void reset_vectors();
-  void start_fft(std::vector<CxT>& src,
-                 std::vector<CxT>& dst,
-                 bool inverse_mode,
-                 State next_state,
-                 State send_state);
+  void start_fft(std::vector<CxT> &src, std::vector<CxT> &dst, bool inverse_mode, State next_state, State send_state);
   bool fft_send_step();
   bool fft_recv_step();
   void run();
 };
 
-}  // namespace adptsysc
+} // namespace adptsysc

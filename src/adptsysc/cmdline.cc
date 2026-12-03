@@ -52,15 +52,14 @@ Targets:
 )";
 
 template <typename E>
-static std::vector<std::string_view>
-read_response_file(Context<E>& ctx, std::string_view path, i64 depth) {
+static std::vector<std::string_view> read_response_file(Context<E> &ctx, std::string_view path, i64 depth) {
   if (depth > 10) {
     Fatal(ctx) << path << ": response file nesting too deep\n";
   }
 
   std::vector<std::string_view> vec;
-  MappedFile* mf = must_open_file(ctx, std::string(path));
-  std::string_view data(reinterpret_cast<char*>(mf->data), mf->size);
+  MappedFile *mf = must_open_file(ctx, std::string(path));
+  std::string_view data(reinterpret_cast<char *>(mf->data), mf->size);
 
   while (!data.empty()) {
     if (std::isspace(static_cast<unsigned char>(data[0]))) {
@@ -90,8 +89,7 @@ read_response_file(Context<E>& ctx, std::string_view path, i64 depth) {
 
     auto read_unquoted = [&]() {
       std::string buf;
-      while (!data.empty() &&
-             !std::isspace(static_cast<unsigned char>(data[0]))) {
+      while (!data.empty() && !std::isspace(static_cast<unsigned char>(data[0]))) {
         if (data[0] == '\\' && data.size() >= 2) {
           buf.push_back(data[1]);
           data.remove_prefix(2);
@@ -103,8 +101,7 @@ read_response_file(Context<E>& ctx, std::string_view path, i64 depth) {
       return save_string(ctx, buf);
     };
 
-    std::string_view tok =
-        (data[0] == '\'' || data[0] == '"') ? read_quoted() : read_unquoted();
+    std::string_view tok = (data[0] == '\'' || data[0] == '"') ? read_quoted() : read_unquoted();
 
     if (tok.starts_with('@')) {
       append(vec, read_response_file(ctx, tok.substr(1), depth + 1));
@@ -117,8 +114,7 @@ read_response_file(Context<E>& ctx, std::string_view path, i64 depth) {
 }
 
 template <typename E>
-std::vector<std::string_view>
-expand_response_files(Context<E>& ctx, char** argv) {
+std::vector<std::string_view> expand_response_files(Context<E> &ctx, char **argv) {
   std::vector<std::string_view> vec;
   for (i64 i = 0; argv[i] != nullptr; ++i) {
     if (argv[i][0] == '@') {
@@ -131,9 +127,7 @@ expand_response_files(Context<E>& ctx, char** argv) {
 }
 
 template <typename E>
-static i64 parse_number(Context<E>& ctx,
-                        const std::string& opt,
-                        std::string_view value) {
+static i64 parse_number(Context<E> &ctx, const std::string &opt, std::string_view value) {
   std::size_t nread = 0;
   const std::string text(value);
   try {
@@ -148,7 +142,7 @@ static i64 parse_number(Context<E>& ctx,
   return 0;
 }
 
-static std::vector<std::string> add_dashes(const std::string& name) {
+static std::vector<std::string> add_dashes(const std::string &name) {
   if (name.size() == 1) {
     return {"-" + name};
   }
@@ -159,7 +153,7 @@ static std::vector<std::string> add_dashes(const std::string& name) {
 }
 
 template <typename E>
-std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
+std::vector<std::string> parse_nonpositional_args(Context<E> &ctx) {
   std::span<std::string_view> args = ctx.cmdline_args;
   args = args.subspan(1);
 
@@ -167,8 +161,8 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
   std::string_view arg;
   ctx.arg.color_diagnostics = isatty(STDERR_FILENO);
 
-  auto read_arg = [&](const std::string& name) {
-    for (const auto& opt : add_dashes(name)) {
+  auto read_arg = [&](const std::string &name) {
+    for (const auto &opt : add_dashes(name)) {
       if (!args.empty() && args[0] == opt) {
         if (args.size() == 1) {
           Fatal(ctx) << "option " << opt << ": argument missing\n";
@@ -188,8 +182,8 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
     return false;
   };
 
-  auto read_flag = [&](const std::string& name) {
-    for (const auto& opt : add_dashes(name)) {
+  auto read_flag = [&](const std::string &name) {
+    for (const auto &opt : add_dashes(name)) {
       if (!args.empty() && args[0] == opt) {
         args = args.subspan(1);
         return true;
@@ -200,8 +194,7 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
 
   while (!args.empty()) {
     if (read_flag("help")) {
-      Out(ctx) << "Usage: " << ctx.cmdline_args[0]
-               << " [options] file...\n" << helpmsg;
+      Out(ctx) << "Usage: " << ctx.cmdline_args[0] << " [options] file...\n" << helpmsg;
       std::exit(0);
     }
 
@@ -235,8 +228,7 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
       ctx.arg.directory = arg;
     } else if (read_arg("chroot")) {
       ctx.arg.chroot = arg;
-    } else if (read_flag("color-diagnostics") ||
-               read_flag("color-diagnostics=auto")) {
+    } else if (read_flag("color-diagnostics") || read_flag("color-diagnostics=auto")) {
       ctx.arg.color_diagnostics = isatty(STDERR_FILENO);
     } else if (read_flag("color-diagnostics=always")) {
       ctx.arg.color_diagnostics = true;
@@ -245,11 +237,9 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
     } else if (read_flag("verbose")) {
       ctx.arg.verbose = true;
     } else if (read_arg("mem-read-delay-cycles")) {
-      ctx.arg.mem_rddly_cycls = static_cast<int>(
-          parse_number(ctx, "mem-read-delay-cycles", arg));
+      ctx.arg.mem_rddly_cycls = static_cast<int>(parse_number(ctx, "mem-read-delay-cycles", arg));
     } else if (read_arg("mem-write-delay-cycles")) {
-      ctx.arg.mem_wrdly_cycls = static_cast<int>(
-          parse_number(ctx, "mem-write-delay-cycles", arg));
+      ctx.arg.mem_wrdly_cycls = static_cast<int>(parse_number(ctx, "mem-write-delay-cycles", arg));
     } else if (read_arg("load-tap-json")) {
       ctx.arg.load_tap_json = arg;
     } else if (read_arg("e") || read_arg("emulation")) {
@@ -292,16 +282,15 @@ std::vector<std::string> parse_nonpositional_args(Context<E>& ctx) {
   }
 
   ctx.overwrite_output_file = !ctx.arg.out_shared;
-  if (!ctx.arg.load_trace.empty()) ctx.arg.trace = true;
+  if (!ctx.arg.load_trace.empty())
+    ctx.arg.trace = true;
   return remaining;
 }
 
 using E = ADPT_TARGET;
 
-template std::vector<std::string_view>
-expand_response_files(Context<E>&, char**);
+template std::vector<std::string_view> expand_response_files(Context<E> &, char **);
 
-template std::vector<std::string>
-parse_nonpositional_args(Context<E>&);
+template std::vector<std::string> parse_nonpositional_args(Context<E> &);
 
-}  // namespace adptsysc
+} // namespace adptsysc

@@ -9,6 +9,7 @@
 
 namespace adptsysc {
 namespace fs = std::filesystem;
+
 namespace {
 
 template <typename E, bool Interpolate>
@@ -30,8 +31,7 @@ public:
   bool passed{false};
   std::string error;
 
-  WbCicCycleBench(sc_core::sc_module_name name, Context<E>& ctx)
-      : sc_core::sc_module(name), ctx(ctx) {
+  WbCicCycleBench(sc_core::sc_module_name name, Context<E> &ctx) : sc_core::sc_module(name), ctx(ctx) {
     dut.clk(clk);
     dut.reset(reset);
     dut.in_valid(in_valid);
@@ -44,12 +44,12 @@ public:
     SC_THREAD(run);
   }
 
-  void configure(const json& params) {
+  void configure(const json &params) {
     dut.update_hyperparams(params);
     reference.update_hyperparams(params);
   }
 
-  void trace(sc_core::sc_trace_file* waveform) {
+  void trace(sc_core::sc_trace_file *waveform) {
     sc_core::sc_trace(waveform, clk, "clk");
     sc_core::sc_trace(waveform, reset, "reset");
     sc_core::sc_trace(waveform, in_valid, "in_valid");
@@ -62,10 +62,10 @@ public:
   }
 
 private:
-  Context<E>& ctx;
+  Context<E> &ctx;
   Model reference;
 
-  void run_case(const std::string& mode) {
+  void run_case(const std::string &mode) {
     reset.write(true);
     in_valid.write(false);
     out_ready.write(false);
@@ -123,11 +123,12 @@ private:
       }
       // DUT signal writes on this edge become visible in the next delta cycle.
       if (out_valid.read() && out_ready.read()) {
-        if (pending.empty()) throw std::runtime_error("unexpected WBCIC cycle output");
-        if (phase.read() != pending_phases.front()) throw std::runtime_error("WBCIC cycle output phase mismatch");
+        if (pending.empty())
+          throw std::runtime_error("unexpected WBCIC cycle output");
+        if (phase.read() != pending_phases.front())
+          throw std::runtime_error("WBCIC cycle output phase mismatch");
         const double value = out_data.read();
-        wbcic_detail::close_enough(value, pending.front(), mode + " output " +
-                                                               std::to_string(observed.size()));
+        wbcic_detail::close_enough(value, pending.front(), mode + " output " + std::to_string(observed.size()));
         observed.push_back(value);
         pending.pop_front();
         pending_phases.pop_front();
@@ -137,24 +138,25 @@ private:
         held_data = out_data.read();
         held_phase = phase.read();
       }
-      if (sent == input.size() && pending.empty() && observed.size() == expected.size()) break;
+      if (sent == input.size() && pending.empty() && observed.size() == expected.size())
+        break;
     }
     if (sent != input.size() || !pending.empty() || observed.size() != expected.size()) {
       throw std::runtime_error("WBCIC cycle stream failed to drain: " + mode);
     }
     const auto root = ctx.arg.output.empty() ? fs::path("wbcic_testvectors") : fs::path(ctx.arg.output);
     wbcic_detail::export_case(ctx, root, std::string(Interpolate ? "interpolate_" : "decimate_") + mode,
-                                   Interpolate ? "WbCicInterpolatorCycle" : "WbCicDecimatorCycle",
-                                   observed, expected);
-    Out(ctx) << "[WBCIC-CYCLE] PASS " << (Interpolate ? "1:M " : "M:1 ") << mode
-             << " inputs=" << sent << " outputs=" << observed.size() << "\n";
+                              Interpolate ? "WbCicInterpolatorCycle" : "WbCicDecimatorCycle", observed, expected);
+    Out(ctx) << "[WBCIC-CYCLE] PASS " << (Interpolate ? "1:M " : "M:1 ") << mode << " inputs=" << sent
+             << " outputs=" << observed.size() << "\n";
   }
 
   void run() {
     try {
-      for (const auto* mode : {"impulse", "constant", "random"}) run_case(mode);
+      for (const auto *mode : {"impulse", "constant", "random"})
+        run_case(mode);
       passed = true;
-    } catch (const std::exception& ex) {
+    } catch (const std::exception &ex) {
       error = ex.what();
     }
     sc_core::sc_stop();
@@ -162,42 +164,44 @@ private:
 };
 
 template <typename E, bool Interpolate>
-bool run_cycle_testbench(Context<E>& ctx) {
+bool run_cycle_testbench(Context<E> &ctx) {
   try {
-    if (ctx.arg.fixedpoint_eval) 
+    if (ctx.arg.fixedpoint_eval)
       throw std::invalid_argument("WBCIC cycle arithmetic is floating point");
     WbCicCycleBench<E, Interpolate> bench("wbcic_cycle_bench", ctx);
     const auto params = wbcic_detail::load_tap_hyperparams(ctx, Interpolate);
     bench.configure(params ? *params : bench.dut.get_hyperparams());
     const auto root = ctx.arg.output.empty() ? fs::path("wbcic_testvectors") : fs::path(ctx.arg.output);
     wbcic_detail::export_fir_taps(ctx, root, Interpolate);
-    sc_core::sc_trace_file* waveform = nullptr;
+    sc_core::sc_trace_file *waveform = nullptr;
     if (ctx.arg.waveform) {
       const auto directory = ctx.arg.output.empty() ? fs::path("wbcic_testvectors") : fs::path(ctx.arg.output);
       fs::create_directories(directory);
-      waveform = sc_core::sc_create_vcd_trace_file((directory / (Interpolate ? "WbCicInterpolatorCycle"
-                                                                   : "WbCicDecimatorCycle")).string().c_str());
+      waveform = sc_core::sc_create_vcd_trace_file(
+          (directory / (Interpolate ? "WbCicInterpolatorCycle" : "WbCicDecimatorCycle")).string().c_str());
       bench.trace(waveform);
     }
     sc_core::sc_start();
-    if (waveform) sc_core::sc_close_vcd_trace_file(waveform);
-    if (!bench.passed) throw std::runtime_error(bench.error);
+    if (waveform)
+      sc_core::sc_close_vcd_trace_file(waveform);
+    if (!bench.passed)
+      throw std::runtime_error(bench.error);
     return true;
-  } catch (const std::exception& ex) {
+  } catch (const std::exception &ex) {
     Out(ctx) << "[WBCIC-CYCLE] FAIL: " << ex.what() << "\n";
     return false;
   }
 }
 
-}  // namespace
+} // namespace
 
 template <typename E>
-bool WbCicDecimatorCycle<E>::run_testbench(Context<E>& ctx) {
+bool WbCicDecimatorCycle<E>::run_testbench(Context<E> &ctx) {
   return run_cycle_testbench<E, false>(ctx);
 }
 
 template <typename E>
-bool WbCicInterpolatorCycle<E>::run_testbench(Context<E>& ctx) {
+bool WbCicInterpolatorCycle<E>::run_testbench(Context<E> &ctx) {
   return run_cycle_testbench<E, true>(ctx);
 }
 
@@ -208,4 +212,4 @@ template class WbCicDecimatorCycle<ADPT_TARGET>;
 template class WbCicInterpolatorCycle<ADPT_TARGET>;
 #endif
 
-}  // namespace adptsysc
+} // namespace adptsysc

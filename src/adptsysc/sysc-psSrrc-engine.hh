@@ -20,7 +20,8 @@
 
 namespace adptsysc {
 
-template <typename E> struct Context;
+template <typename E>
+struct Context;
 
 enum class SrrcRounding { floor, truncate, nearest_even, ceil };
 
@@ -48,7 +49,7 @@ struct SrrcConfig {
   unsigned latency{1};
   double coeff_scale{0};
   std::vector<double> taps;
-  std::vector<std::int64_t> coeff;  // Export view of SystemC-quantized coefficients.
+  std::vector<std::int64_t> coeff; // Export view of SystemC-quantized coefficients.
   unsigned esti_coefw_tailres{0};
   unsigned required_acc_w{0};
 };
@@ -56,11 +57,11 @@ struct SrrcConfig {
 namespace srrc_detail {
 double srrc_ideal_pulse(double n, double alpha, std::size_t rho);
 unsigned esti_coefw_tailenv(double alpha, double span);
-SrrcConfig resolve_config(const json& params, const SrrcConfig& previous, std::size_t factor);
-json hyperparams(std::string_view type, const SrrcConfig& config);
-std::int64_t to_stored_integer(const sc_dt::sc_fix& value);
+SrrcConfig resolve_config(const json &params, const SrrcConfig &previous, std::size_t factor);
+json hyperparams(std::string_view type, const SrrcConfig &config);
+std::int64_t to_stored_integer(const sc_dt::sc_fix &value);
 sc_dt::sc_q_mode to_sc_quantmode(SrrcRounding rounding);
-sc_dt::sc_fix quantize_output(const sc_dt::sc_fix& sum, const SrrcConfig& config);
+sc_dt::sc_fix quantize_output(const sc_dt::sc_fix &sum, const SrrcConfig &config);
 
 template <typename E>
 SrrcConfig get_default_config() {
@@ -82,7 +83,7 @@ SrrcConfig get_default_config() {
   config.saturate = E::saturate_output;
   return config;
 }
-}  // namespace srrc_detail
+} // namespace srrc_detail
 
 template <typename T, std::size_t L>
 struct SrrcBlock {
@@ -120,43 +121,45 @@ public:
   using Trace = SrrcTrace<Eval_T, L>;
 
   explicit SrrcReference(std::string_view name = E::name)
-      : config(srrc_detail::resolve_config(json::object(), srrc_detail::get_default_config<E>(), L)),
-        inst_name(name),
-        history(make_history_buffer(config)),
-        fixed_coeff(make_fixed_coefficients(config)) {}
+      : config(srrc_detail::resolve_config(json::object(), srrc_detail::get_default_config<E>(), L)), inst_name(name),
+        history(make_history_buffer(config)), fixed_coeff(make_fixed_coefficients(config)) {}
 
   json get_hyperparams() const override {
     return srrc_detail::hyperparams(Fixed ? "PulseShapingSrrcFixedModel" : "PulseShapingSrrcModel", config);
   }
 
-  void update_hyperparams(const json& params) override {
-    if (input_count_state != 0) 
-      throw std::logic_error("Reset SRRC before changing hyperparameters");
+  void update_hyperparams(const json &params) override {
+    require<std::logic_error>(input_count_state == 0, "Reset SRRC before changing hyperparameters");
     auto next = srrc_detail::resolve_config(params, config, L);
     auto next_history = make_history_buffer(next);
     auto next_coeff = make_fixed_coefficients(next);
     config = std::move(next);
     history.swap(next_history);
     fixed_coeff.swap(next_coeff);
-    input_count_state = output_count_state = 0;
+    input_count_state = 0;
+    output_count_state = 0;
     last_trace = {};
   }
 
   void reset() {
     auto zeros = make_history_buffer(config);
     history.swap(zeros);
-    input_count_state = output_count_state = 0;
+    input_count_state = 0;
+    output_count_state = 0;
     last_trace = {};
   }
 
   // Accepted-stream API: false stalls completely; step(0,true) advances a zero slot.
   StepResult step(Eval_T sample, bool sample_fire = true) {
-    if (!sample_fire) { last_trace = {}; return {}; }
+    if (!sample_fire) {
+      last_trace = {};
+      return {};
+    }
     if constexpr (!Fixed) {
-      if (!std::isfinite(sample)) throw std::invalid_argument("SRRC: non-finite input sample");
+      require_arg(std::isfinite(sample), "SRRC: non-finite input sample");
     }
     auto input = make_zero_sample(config);
-    input = sample;  // Native fixed-point assignment owns input wrapping.
+    input = sample; // Native fixed-point assignment owns input wrapping.
     StepResult result;
     result.input_accepted = true;
     result.input_index = input_count_state;
@@ -169,17 +172,23 @@ public:
 
     for (CountT phase = 0; phase < L; ++phase) {
       const auto inserted = (phase == 0) ? input : make_zero_sample(config);
-      // simulate shift register 
+      // simulate shift register
       history.push_front(inserted);
       history.pop_back();
       const auto sum = filter_sample();
       Eval_T output{};
-      if constexpr (Fixed) output = srrc_detail::to_stored_integer(srrc_detail::quantize_output(sum, config));
-      else output = static_cast<Eval_T>(sum);
+      Eval_T accumulator{};
+      if constexpr (Fixed) {
+        const sc_dt::sc_fix quantized = srrc_detail::quantize_output(sum, config);
+        output = srrc_detail::to_stored_integer(quantized);
+        accumulator = srrc_detail::to_stored_integer(sum);
+      } else {
+        output = static_cast<Eval_T>(sum);
+        accumulator = static_cast<Eval_T>(sum);
+      }
       result.outputs[phase] = output;
       last_trace.inserted[phase] = to_scalar(inserted);
-      if constexpr (Fixed) last_trace.accumulator[phase] = srrc_detail::to_stored_integer(sum);
-      else last_trace.accumulator[phase] = static_cast<Eval_T>(sum);
+      last_trace.accumulator[phase] = accumulator;
       last_trace.outputs[phase] = output;
     }
     ++input_count_state;
@@ -188,52 +197,77 @@ public:
   }
 
   // Full mathematical tail; does not mutate streaming state or apply latency metadata.
-  std::vector<Eval_T> 
-  interpolate(const std::vector<Eval_T>& samples) const {
-    if (samples.empty()) return {};
+  std::vector<Eval_T> interpolate(const std::vector<Eval_T> &samples) const {
+    if (samples.empty())
+      return {};
     auto reference = *this;
     reference.reset();
     std::vector<Eval_T> result;
     const CountT tail_blocks = (config.ntaps - 1 + L - 1) / L;
     result.reserve((samples.size() + tail_blocks) * L);
-    auto append = [&result](const StepResult& block) {
+    auto append = [&result](const StepResult &block) {
       result.insert(result.end(), block.outputs.begin(), block.outputs.end());
     };
-    for (const auto sample : samples) append(reference.step(sample));
-    for (CountT k = 0; k < tail_blocks; ++k) append(reference.step(Eval_T{}));
+    for (const auto sample : samples)
+      append(reference.step(sample));
+    for (CountT k = 0; k < tail_blocks; ++k)
+      append(reference.step(Eval_T{}));
     result.resize(samples.size() * L + config.ntaps - 1);
     return result;
   }
 
-  const SrrcConfig& get_config() const { return config; }
-  const std::vector<double>& get_taps() const { return config.taps; }
-  const std::vector<std::int64_t>& get_coefficients() const { return config.coeff; }
-  const Trace& get_last_trace() const { return last_trace; }
-  const std::string& get_name() const { return inst_name; }
-  CountT get_input_count() const { return input_count_state; }
-  CountT get_output_count() const { return output_count_state; }
-  double get_group_delay() const { return config.center; }
-  
-  double get_coefficient_scale() const { 
-    return config.coeff_scale; 
+  const SrrcConfig &get_config() const {
+    return config;
   }
 
-  static double srrc_ideal_pulse(double n, double alpha, CountT rho) { 
-    return srrc_detail::srrc_ideal_pulse(n, alpha, rho); 
+  const std::vector<double> &get_taps() const {
+    return config.taps;
   }
 
-  static unsigned esti_coefw_tailenv(double alpha, double span) { 
-    return srrc_detail::esti_coefw_tailenv(alpha, span); 
+  const std::vector<std::int64_t> &get_coefficients() const {
+    return config.coeff;
+  }
+
+  const Trace &get_last_trace() const {
+    return last_trace;
+  }
+
+  const std::string &get_name() const {
+    return inst_name;
+  }
+
+  CountT get_input_count() const {
+    return input_count_state;
+  }
+
+  CountT get_output_count() const {
+    return output_count_state;
+  }
+
+  double get_group_delay() const {
+    return config.center;
+  }
+
+  double get_coefficient_scale() const {
+    return config.coeff_scale;
+  }
+
+  static double srrc_ideal_pulse(double n, double alpha, CountT rho) {
+    return srrc_detail::srrc_ideal_pulse(n, alpha, rho);
+  }
+
+  static unsigned esti_coefw_tailenv(double alpha, double span) {
+    return srrc_detail::esti_coefw_tailenv(alpha, span);
   }
 
   // Backward-compatible alias
-  static unsigned minimum_coeff_bits(double alpha, double span) { 
-    return srrc_detail::esti_coefw_tailenv(alpha, span); 
+  static unsigned minimum_coeff_bits(double alpha, double span) {
+    return srrc_detail::esti_coefw_tailenv(alpha, span);
   }
 
 private:
   // Generates a correctly typed zero-valued input sample for history flushing and zero-stuffing.
-  static StoreT make_zero_sample(const SrrcConfig& c) {
+  static StoreT make_zero_sample(const SrrcConfig &c) {
     if constexpr (Fixed) {
       return sc_dt::sc_fix(0, c.in_w, c.in_w, sc_dt::SC_TRN, sc_dt::SC_WRAP);
     } else {
@@ -241,32 +275,25 @@ private:
     }
   }
 
-  static Eval_T to_scalar(const StoreT& value) {
-    if constexpr (Fixed) 
+  static Eval_T to_scalar(const StoreT &value) {
+    if constexpr (Fixed)
       return srrc_detail::to_stored_integer(value);
-    else return value;
+    else
+      return value;
   }
-  
+
   // Instantiates and clears the FIR delay line / history shift register with zero samples.
-  static std::deque<StoreT> 
-  make_history_buffer(const SrrcConfig& c) {
+  static std::deque<StoreT> make_history_buffer(const SrrcConfig &c) {
     return std::deque<StoreT>(c.ntaps, make_zero_sample(c));
   }
 
   // Pre-allocates fixed-point coefficient operands to eliminate sc_fix constructor overhead inside MAC loops.
-  static std::vector<sc_dt::sc_fix> 
-  make_fixed_coefficients(const SrrcConfig& c) {
+  static std::vector<sc_dt::sc_fix> make_fixed_coefficients(const SrrcConfig &c) {
     std::vector<sc_dt::sc_fix> values;
     if constexpr (Fixed) {
       values.reserve(c.ntaps);
       for (const auto coefficient : c.coeff) {
-        values.emplace_back(
-          sc_dt::int64(coefficient), 
-          c.coef_w, 
-          c.coef_w, 
-          sc_dt::SC_TRN, 
-          sc_dt::SC_WRAP
-        );
+        values.emplace_back(sc_dt::int64(coefficient), c.coef_w, c.coef_w, sc_dt::SC_TRN, sc_dt::SC_WRAP);
       }
     }
     return values;
@@ -278,7 +305,7 @@ private:
       for (CountT k = 0; k < config.ntaps; ++k) {
         sum += history[k] * fixed_coeff[k];
       }
-      return sum;  // += assignments apply acc_w wrapping after each MAC.
+      return sum; // += assignments apply acc_w wrapping after each MAC.
     } else {
       long double sum{};
       for (CountT k = 0; k < config.ntaps; ++k) {
@@ -297,15 +324,15 @@ private:
   Trace last_trace{};
 };
 
-
 template <typename E>
 class PulseShapingSrrcModel : public SrrcReference<E, false> {
   using Base = SrrcReference<E, false>;
+
 public:
   using Base::Base;
-  static bool run_testbench(Context<E>& ctx);
-  static std::unique_ptr<PulseShapingSrrcModel> 
-  create(Context<E>&, std::string_view name) {
+  static bool run_testbench(Context<E> &ctx);
+
+  static std::unique_ptr<PulseShapingSrrcModel> create(Context<E> &, std::string_view name) {
     return std::make_unique<PulseShapingSrrcModel>(name);
   }
 };
@@ -313,14 +340,14 @@ public:
 template <typename E>
 class PulseShapingSrrcFixedModel : public SrrcReference<E, true> {
   using Base = SrrcReference<E, true>;
+
 public:
   using Base::Base;
-  static bool run_testbench(Context<E>& ctx);
+  static bool run_testbench(Context<E> &ctx);
 
-  static std::unique_ptr<PulseShapingSrrcFixedModel> 
-  create(Context<E>&, std::string_view name) {
+  static std::unique_ptr<PulseShapingSrrcFixedModel> create(Context<E> &, std::string_view name) {
     return std::make_unique<PulseShapingSrrcFixedModel>(name);
   }
 };
 
-}  // namespace adptsysc
+} // namespace adptsysc

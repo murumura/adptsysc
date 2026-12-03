@@ -1,770 +1,706 @@
 #include <adptsysc/dsplib.hh>
+#include <fstream>
 #include <iomanip>
-#include <sstream>
-#include <iostream>
+
 namespace adptsysc {
-
-
-std::ostream& operator<<(std::ostream& os, const Zpk& zpk) {
-  using c = std::complex<float>;
-  
-  std::ios_base::fmtflags orig = os.flags();
-  os << std::fixed << std::setprecision(6);
-  
-  os << "Gain: " << zpk.k << "\n";
-  
-  os << "Zeros (" << zpk.zeros.size() << "):\n";
-  for (std::size_t i = 0; i < zpk.zeros.size(); ++i) {
-    os << "  z[" << i << "] = " << std::setw(10) << zpk.zeros[i].real() 
-        << " + " << std::setw(10) << zpk.zeros[i].imag() << "j";
-    if (std::isinf(zpk.zeros[i].real())) os << " (INFINITE)";
-    os << "\n";
-  }
-  
-  os << "Poles (" << zpk.poles.size() << "):\n";
-  for (std::size_t i = 0; i < zpk.poles.size(); ++i) {
-    os << "  p[" << i << "] = " << std::setw(10) << zpk.poles[i].real() 
-        << " + " << std::setw(10) << zpk.poles[i].imag() << "j";
-    if (std::isinf(zpk.poles[i].real())) os << " (INFINITE)";
-    os << "\n";
-  }
-  
-  os.flags(orig);
-  return os;
+namespace {
+inline void require_positive_finite(double value, std::string_view name) {
+  if (!(value > 0.0) || !std::isfinite(value))
+    throw std::invalid_argument(std::string(name) + " must be finite and positive");
 }
 
-template float 
-apply_sos_sample<float>(IirFilter<float>& filt, float x);
+inline bool is_finite_complex(cdouble value) {
+  return std::isfinite(value.real()) && std::isfinite(value.imag());
+}
 
-template cfloat 
-apply_sos_sample<cfloat>(IirFilter<cfloat>& filt, cfloat x);
+inline bool roots_close(cdouble left, cdouble right) {
+  const double tolerance = 1e-10 * std::max({1.0, std::abs(left), std::abs(right)});
+  return std::abs(left - right) <= tolerance;
+}
 
-template void 
-apply_sos_block<float>(IirFilter<float>&, std::span<float> data);
+inline double checked_real_coefficient(cdouble value) {
+  if (!is_finite_complex(value) || std::abs(value.imag()) > 1e-9 * std::max(1.0, std::abs(value.real())))
+    throw std::invalid_argument("IirFilter: coefficient must be finite and real");
+  return value.real();
+}
 
-template void 
-apply_sos_block<float>(IirFilter<float>&, std::vector<float>& data);
-
-template void 
-apply_sos_block<cfloat>(IirFilter<cfloat>&, std::span<cfloat> data);
-
-template void 
-apply_sos_block<cfloat>(IirFilter<cfloat>&, std::vector<cfloat>& data);
-
-
-template BiquadSection<float> 
-zpk_to_biquad (const BiquadPair& pairs, const float k);
-
-template BiquadSection<cfloat> 
-zpk_to_biquad (const BiquadPair& pairs, const float k);
-
-
-std::vector<cfloat>
-pair_conjugates(const std::vector<cfloat>& list) {
-  auto almost_real = [](const cfloat& value) {
-    constexpr float kTol = std::numeric_limits<float>::epsilon() * 100.0f;
-    return std::abs(value.imag()) < kTol;
-  };
-
-  auto almost_equal = [](const cfloat& lhs, const cfloat& rhs) {
-    constexpr float kTol = std::numeric_limits<float>::epsilon() * 100.0f;
-    return std::abs(lhs - rhs) < kTol;
-  };
-
-  std::vector<cfloat> roots = list;
-  std::sort(roots.begin(), roots.end(), [](const cfloat& lhs, const cfloat& rhs) {
-    if (lhs.real() != rhs.real()) {
-      return lhs.real() < rhs.real();
+std::vector<cdouble> solve_sos_polynomial_roots(double a, double b, double c) {
+  // Wider intermediates avoid b*b overflowing for finite, large-gain SOS rows.
+  // The resulting roots must still fit the public double-precision root type.
+  using Wide = std::complex<long double>;
+  std::vector<Wide> roots;
+  if (a == 0.0) {
+    if (b != 0.0)
+      roots.emplace_back(-static_cast<long double>(c) / b);
+  } else {
+    const long double leading_coefficient = a;
+    const long double linear_coefficient = b;
+    const long double constant_coefficient = c;
+    const Wide discriminant =
+        std::sqrt(Wide(linear_coefficient * linear_coefficient - 4.0L * leading_coefficient * constant_coefficient));
+    const Wide negative_numerator = -0.5L * (linear_coefficient + discriminant);
+    const Wide positive_numerator = -0.5L * (linear_coefficient - discriminant);
+    const Wide stable_numerator =
+        std::abs(negative_numerator) >= std::abs(positive_numerator) ? negative_numerator : positive_numerator;
+    if (stable_numerator == Wide{}) {
+      roots.assign(2, Wide{});
+    } else {
+      roots.push_back(stable_numerator / leading_coefficient);
+      roots.push_back(constant_coefficient / stable_numerator);
     }
-    if (std::abs(lhs.imag()) != std::abs(rhs.imag())) {
-      return std::abs(lhs.imag()) < std::abs(rhs.imag());
-    }
-    return lhs.imag() < rhs.imag();
+  }
+  std::vector<cdouble> result;
+  for (const auto &root : roots) {
+    const cdouble converted(static_cast<double>(root.real()), static_cast<double>(root.imag()));
+    if (!is_finite_complex(converted))
+      throw std::invalid_argument("IirFilter::set_sos: root outside double precision range");
+    result.push_back(converted);
+  }
+  return result;
+}
+
+using ConjugateRootPair = std::array<cdouble, 2>;
+
+std::vector<ConjugateRootPair> pair_real_and_conjugate_roots(std::vector<cdouble> roots) {
+  for (auto root : roots) {
+    if (!is_finite_complex(root))
+      throw std::invalid_argument("IirFilter: roots must be finite; infinity is represented by relative degree");
+  }
+  std::sort(roots.begin(), roots.end(), [](auto a, auto b) {
+    if (std::abs(a) != std::abs(b))
+      return std::abs(a) < std::abs(b);
+    if (a.real() != b.real())
+      return a.real() < b.real();
+    return a.imag() < b.imag();
   });
-
-  std::vector<bool> used(roots.size(), false);
-  std::vector<cfloat> paired;
-  paired.reserve(roots.size());
-
-  for (std::size_t i = 0; i < roots.size(); ++i) {
-    if (used[i]) {
+  std::vector<ConjugateRootPair> pairs;
+  std::vector<double> reals;
+  while (!roots.empty()) {
+    const cdouble root = roots.back();
+    roots.pop_back();
+    if (roots_close(root, cdouble(root.real()))) {
+      reals.push_back(root.real());
       continue;
     }
+    auto match = std::find_if(roots.begin(), roots.end(), [&](auto r) {
+      return roots_close(r, std::conj(root));
+    });
+    if (match == roots.end())
+      throw std::invalid_argument("IirFilter: a complex root lacks its conjugate");
+    const cdouble average = 0.5 * (root + std::conj(*match));
+    pairs.push_back({average, std::conj(average)});
+    roots.erase(match);
+  }
+  std::sort(reals.begin(), reals.end());
+  for (std::size_t i = 0; i < reals.size(); i += 2)
+    pairs.push_back({cdouble(reals[i]), cdouble(i + 1 < reals.size() ? reals[i + 1] : 0.0)});
+  return pairs;
+}
 
-    const cfloat root = roots[i];
-    if (almost_real(root)) {
-      paired.emplace_back(root.real(), 0.0f);
-      used[i] = true;
+inline std::array<double, 3> real_polynomial_from_root_pair(const ConjugateRootPair &pair) {
+  const double root_sum = checked_real_coefficient(pair[0] + pair[1]);
+  const double root_product = checked_real_coefficient(pair[0] * pair[1]);
+  return {1.0, -root_sum, root_product};
+}
+} // namespace
+
+template <DspSampleT T>
+void IirFilter<T>::require_domain(Domain expected_domain) const {
+  if (domain != expected_domain)
+    throw std::logic_error("IirFilter: operation requires the other frequency domain");
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::from_roots(Roots next_zeros, Roots next_poles, double next_gain, Domain expected_domain) {
+  if (!std::isfinite(next_gain) || (expected_domain != Domain::Analog && expected_domain != Domain::Digital))
+    throw std::invalid_argument("IirFilter: invalid gain/domain");
+  if (expected_domain == Domain::Analog && next_zeros.size() > next_poles.size())
+    throw std::invalid_argument("IirFilter: analog transfer function must be proper");
+  // Validate full conjugate pairs rather than silently dropping imaginary coefficients.
+  (void)pair_real_and_conjugate_roots(next_zeros);
+  (void)pair_real_and_conjugate_roots(next_poles);
+  IirFilter filter;
+  filter.domain = expected_domain;
+  filter.zeros = std::move(next_zeros);
+  filter.poles = std::move(next_poles);
+  filter.gain = next_gain;
+  if (expected_domain == Domain::Digital)
+    filter.build_sos();
+  else {
+    filter.sos.clear();
+    filter.state.clear();
+  }
+  return filter;
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::butterworth(std::size_t order) {
+  if (order == 0)
+    throw std::invalid_argument("IirFilter::butterworth: order must be positive");
+  const double order_value = static_cast<double>(order);
+  const double angle_step = kPiDouble / order_value;
+  const double first_angle = 0.5 * kPiDouble + 0.5 * angle_step;
+  Roots next_poles;
+  next_poles.reserve(order);
+  for (std::size_t i = 0; i < order; ++i) {
+    const double angle = first_angle + static_cast<double>(i) * angle_step;
+    next_poles.emplace_back(std::polar(1.0, angle));
+  }
+  return from_roots({}, std::move(next_poles), 1.0, Domain::Analog);
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::chebyshev1(std::size_t order, double ripple_db) {
+  if (order == 0)
+    throw std::invalid_argument("IirFilter::chebyshev1: order must be positive");
+  require_positive_finite(ripple_db, "ripple_db");
+  const double ripple_exponent = std::log(10.0) * ripple_db / 10.0;
+  const double ripple_power = std::expm1(ripple_exponent);
+  const double epsilon = std::sqrt(ripple_power);
+  if (!(epsilon > 0.0) || !std::isfinite(epsilon))
+    throw std::invalid_argument("IirFilter::chebyshev1: unrepresentable ripple");
+  const double order_value = static_cast<double>(order);
+  const double mu = std::asinh(1.0 / epsilon) / order_value;
+  const double angle_step = kPiDouble / order_value;
+  const double real_scale = -std::sinh(mu);
+  const double imag_scale = std::cosh(mu);
+  Roots next_poles;
+  next_poles.reserve(order);
+  for (std::size_t i = 0; i < order; ++i) {
+    const double theta = (static_cast<double>(i) + 0.5) * angle_step;
+    const double real_part = real_scale * std::sin(theta);
+    const double imag_part = imag_scale * std::cos(theta);
+    next_poles.emplace_back(real_part, imag_part);
+  }
+  const cdouble pole_product =
+      std::accumulate(next_poles.begin(), next_poles.end(), cdouble(1.0), [](cdouble product, cdouble pole) {
+        return product * (-pole);
+      });
+  double next_gain = checked_real_coefficient(pole_product);
+  if (order % 2 == 0)
+    next_gain /= std::sqrt(1.0 + epsilon * epsilon);
+  return from_roots({}, std::move(next_poles), next_gain, Domain::Analog);
+}
+
+template <DspSampleT T>
+double IirFilter<T>::prewarp(double frequency, double fs) {
+  require_positive_finite(fs, "fs");
+  if (!(frequency > 0.0 && frequency < fs / 2.0))
+    throw std::invalid_argument("IirFilter::prewarp: require 0 < frequency < fs/2");
+  const double normalized_frequency = frequency / fs;
+  const double digital_half_angle = kPiDouble * normalized_frequency;
+  const double warped = 2.0 * fs * std::tan(digital_half_angle);
+  require_positive_finite(warped, "prewarped frequency");
+  return warped;
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::lowpass(double cutoff) const {
+  require_domain(Domain::Analog);
+  require_positive_finite(cutoff, "cutoff");
+  auto next_zeros = zeros;
+  auto next_poles = poles;
+  for (auto &root : next_zeros)
+    root *= cutoff;
+  for (auto &root : next_poles)
+    root *= cutoff;
+  const auto degree = next_poles.size() - next_zeros.size();
+  return from_roots(std::move(next_zeros), std::move(next_poles), gain * std::pow(cutoff, static_cast<double>(degree)),
+                    Domain::Analog);
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::highpass(double cutoff) const {
+  require_domain(Domain::Analog);
+  require_positive_finite(cutoff, "cutoff");
+  Roots next_zeros;
+  Roots next_poles;
+  cdouble factor(gain);
+  for (auto root : zeros) {
+    if (root == cdouble{})
+      factor *= cutoff;
+    else {
+      next_zeros.push_back(cutoff / root);
+      factor *= -root;
+    }
+  }
+  for (auto root : poles) {
+    if (root == cdouble{})
+      throw std::invalid_argument("IirFilter::highpass: a pole at zero maps to infinity");
+    next_poles.push_back(cutoff / root);
+    factor /= -root;
+  }
+  next_zeros.insert(next_zeros.end(), poles.size() - zeros.size(), cdouble{});
+  return from_roots(std::move(next_zeros), std::move(next_poles), checked_real_coefficient(factor), Domain::Analog);
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::bandpass(double center, double bandwidth) const {
+  require_domain(Domain::Analog);
+  require_positive_finite(center, "center");
+  require_positive_finite(bandwidth, "bandwidth");
+  auto transform = [=](const Roots &roots) {
+    Roots result;
+    for (auto root : roots) {
+      const cdouble half = 0.5 * bandwidth * root;
+      const cdouble disc = std::sqrt(half * half - center * center);
+      result.push_back(half + disc);
+      result.push_back(half - disc);
+    }
+    return result;
+  };
+  auto next_zeros = transform(zeros);
+  auto next_poles = transform(poles);
+  const std::size_t degree = poles.size() - zeros.size();
+  next_zeros.insert(next_zeros.end(), degree, cdouble{});
+  return from_roots(std::move(next_zeros), std::move(next_poles),
+                    gain * std::pow(bandwidth, static_cast<double>(degree)), Domain::Analog);
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::bandstop(double center, double bandwidth) const {
+  require_domain(Domain::Analog);
+  require_positive_finite(center, "center");
+  require_positive_finite(bandwidth, "bandwidth");
+  Roots next_zeros;
+  Roots next_poles;
+  cdouble factor(gain);
+  auto append = [=](Roots &result, cdouble root) {
+    const cdouble half = 0.5 * bandwidth / root;
+    const cdouble disc = std::sqrt(half * half - center * center);
+    result.push_back(half + disc);
+    result.push_back(half - disc);
+  };
+  for (auto root : zeros) {
+    if (root == cdouble{}) {
+      next_zeros.emplace_back(0.0);
+      factor *= bandwidth;
+    } else {
+      append(next_zeros, root);
+      factor *= -root;
+    }
+  }
+  for (auto root : poles) {
+    if (root == cdouble{})
+      throw std::invalid_argument("IirFilter::bandstop: a pole at zero maps to infinity");
+    append(next_poles, root);
+    factor /= -root;
+  }
+  for (std::size_t i = 0; i < poles.size() - zeros.size(); ++i) {
+    next_zeros.emplace_back(0.0, center);
+    next_zeros.emplace_back(0.0, -center);
+  }
+  return from_roots(std::move(next_zeros), std::move(next_poles), checked_real_coefficient(factor), Domain::Analog);
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::bilinear(double fs) const {
+  require_domain(Domain::Analog);
+  require_positive_finite(fs, "fs");
+  Roots next_zeros;
+  Roots next_poles;
+  cdouble factor(gain);
+  for (auto root : zeros) {
+    if (2.0 * fs == root)
+      throw std::invalid_argument("IirFilter::bilinear: a zero maps to infinity");
+    next_zeros.push_back((2.0 * fs + root) / (2.0 * fs - root));
+    factor *= 2.0 * fs - root;
+  }
+  for (auto root : poles) {
+    next_poles.push_back((2.0 * fs + root) / (2.0 * fs - root));
+    factor /= 2.0 * fs - root;
+  }
+  next_zeros.insert(next_zeros.end(), poles.size() - zeros.size(), cdouble(-1.0));
+  return from_roots(std::move(next_zeros), std::move(next_poles), checked_real_coefficient(factor));
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::inverse_bilinear(double fs) const {
+  require_domain(Domain::Digital);
+  require_positive_finite(fs, "fs");
+  if (delay != 0 || zeros.size() > poles.size())
+    throw std::invalid_argument("IirFilter::retune: requires a proper lowpass without explicit delays");
+  auto balanced = zeros;
+  balanced.resize(poles.size(), cdouble{}); // zeros at z=0 are inert in the q representation.
+  Roots next_zeros;
+  Roots next_poles;
+  cdouble factor(gain);
+  for (auto root : balanced) {
+    if (roots_close(root, cdouble(-1.0)))
+      continue; // z=-1 is an analog zero at infinity.
+    const cdouble s = 2.0 * fs * (root - 1.0) / (root + 1.0);
+    next_zeros.push_back(s);
+    factor /= 2.0 * fs - s;
+  }
+  for (auto root : poles) {
+    if (roots_close(root, cdouble(-1.0)))
+      throw std::invalid_argument("IirFilter::retune: pole at z=-1");
+    const cdouble s = 2.0 * fs * (root - 1.0) / (root + 1.0);
+    next_poles.push_back(s);
+    factor *= 2.0 * fs - s;
+  }
+  return from_roots(std::move(next_zeros), std::move(next_poles), checked_real_coefficient(factor), Domain::Analog);
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::retune(FilterType type, double source_cutoff, double source_fs, double f1, double f2,
+                                  double fs) const {
+  const auto prototype = inverse_bilinear(source_fs).lowpass(1.0 / prewarp(source_cutoff, source_fs));
+  const double edge = prewarp(f1, fs);
+  switch (type) {
+  case FilterType::Lowpass:
+    return prototype.lowpass(edge).bilinear(fs);
+  case FilterType::Highpass:
+    return prototype.highpass(edge).bilinear(fs);
+  case FilterType::Bandpass:
+  case FilterType::Bandstop: {
+    if (!(f2 > f1))
+      throw std::invalid_argument("IirFilter::retune: require f2 > f1");
+    const double upper = prewarp(f2, fs);
+    const double center = std::sqrt(edge) * std::sqrt(upper);
+    const double bandwidth = upper - edge;
+    if (type == FilterType::Bandpass)
+      return prototype.bandpass(center, bandwidth).bilinear(fs);
+    return prototype.bandstop(center, bandwidth).bilinear(fs);
+  }
+  default:
+    throw std::invalid_argument("IirFilter::retune: unknown type");
+  }
+}
+
+template <DspSampleT T>
+IirFilter<T> IirFilter<T>::design(Prototype prototype, FilterType type, std::size_t order, double f1, double f2,
+                                  double fs, double ripple_db) {
+  IirFilter analog;
+  switch (prototype) {
+  case Prototype::Butterworth:
+    analog = butterworth(order);
+    break;
+  case Prototype::Chebyshev1:
+    analog = chebyshev1(order, ripple_db);
+    break;
+  default:
+    throw std::invalid_argument("IirFilter::design: unknown prototype");
+  }
+  const double edge = prewarp(f1, fs);
+  switch (type) {
+  case FilterType::Lowpass:
+    return analog.lowpass(edge).bilinear(fs);
+  case FilterType::Highpass:
+    return analog.highpass(edge).bilinear(fs);
+  case FilterType::Bandpass:
+  case FilterType::Bandstop: {
+    if (!(f2 > f1))
+      throw std::invalid_argument("IirFilter::design: require f2 > f1");
+    const double upper = prewarp(f2, fs);
+    const double center = std::sqrt(edge) * std::sqrt(upper);
+    const double bandwidth = upper - edge;
+    if (type == FilterType::Bandpass)
+      return analog.bandpass(center, bandwidth).bilinear(fs);
+    return analog.bandstop(center, bandwidth).bilinear(fs);
+  }
+  default:
+    throw std::invalid_argument("IirFilter::design: unknown type");
+  }
+}
+
+template <DspSampleT T>
+void IirFilter<T>::build_sos() {
+  std::size_t count = std::max(zeros.size(), poles.size());
+  count += count % 2;
+  auto next_zeros = zeros;
+  auto next_poles = poles;
+  next_zeros.resize(count, cdouble{});
+  next_poles.resize(count, cdouble{});
+  auto numerator = pair_real_and_conjugate_roots(next_zeros);
+  auto denominator = pair_real_and_conjugate_roots(next_poles);
+  std::sort(denominator.begin(), denominator.end(), [](const auto &a, const auto &b) {
+    return std::max(std::abs(a[0]), std::abs(a[1])) < std::max(std::abs(b[0]), std::abs(b[1]));
+  });
+  std::vector<Sos> sections;
+  if (count == 0) {
+    sections.push_back({gain, 0.0, 0.0, 1.0, 0.0, 0.0});
+  } else {
+    // Equal logarithmic gain per section avoids placing the full tiny gain in one row.
+    const double section_gain = std::pow(std::abs(gain), 1.0 / static_cast<double>(denominator.size()));
+    for (const auto &pair : denominator) {
+      auto distance = [&](const ConjugateRootPair &z) {
+        return std::min(std::abs(pair[0] - z[0]) + std::abs(pair[1] - z[1]),
+                        std::abs(pair[0] - z[1]) + std::abs(pair[1] - z[0]));
+      };
+      auto closest = std::min_element(numerator.begin(), numerator.end(), [&](const auto &a, const auto &b) {
+        return distance(a) < distance(b);
+      });
+      const auto b = real_polynomial_from_root_pair(*closest);
+      const auto a = real_polynomial_from_root_pair(pair);
+      const double next_gain = sections.empty() && gain < 0.0 ? -section_gain : section_gain;
+      sections.push_back({next_gain * b[0], next_gain * b[1], next_gain * b[2], a[0], a[1], a[2]});
+      numerator.erase(closest);
+    }
+  }
+  using Scalar = typename scalar_of<T>::type;
+  for (const auto &section : sections) {
+    for (double value : section) {
+      if (!std::isfinite(value) || !std::isfinite(static_cast<Scalar>(value)))
+        throw std::invalid_argument("IirFilter: coefficient outside sample precision range");
+    }
+  }
+  sos = std::move(sections);
+  state.assign(sos.size(), std::array<T, 2>{});
+}
+
+template <DspSampleT T>
+void IirFilter<T>::set_sos(std::vector<Sos> sections) {
+  if (sections.empty())
+    throw std::invalid_argument("IirFilter::set_sos: empty cascade");
+  Roots next_zeros;
+  Roots next_poles;
+  double next_gain = 1.0;
+  std::size_t next_delay = 0;
+  using Scalar = typename scalar_of<T>::type;
+  for (auto &row : sections) {
+    if (row[3] == 0.0)
+      throw std::invalid_argument("IirFilter::set_sos: a0 must not be zero");
+    const double a0 = row[3];
+    for (auto &value : row) {
+      value /= a0;
+      if (!std::isfinite(value) || !std::isfinite(static_cast<Scalar>(value)))
+        throw std::invalid_argument("IirFilter::set_sos: non-finite/unrepresentable coefficient");
+    }
+    const auto den = solve_sos_polynomial_roots(1.0, row[4], row[5]);
+    next_poles.insert(next_poles.end(), den.begin(), den.end());
+    std::size_t first = 0;
+    while (first < 3 && row[first] == 0.0)
+      ++first;
+    if (first == 3) {
+      next_gain = 0.0;
       continue;
     }
-
-    const cfloat conjugate(root.real(), -root.imag());
-    std::size_t match = roots.size();
-    for (std::size_t j = i + 1; j < roots.size(); ++j) {
-      if (!used[j] && almost_equal(roots[j], conjugate)) {
-        match = j;
-        break;
-      }
-    }
-
-    if (match == roots.size()) {
-      std::ostringstream message;
-      message << "pair_conjugates: unpaired complex root ("
-              << root.real() << " + " << root.imag() << "j)";
-      throw std::invalid_argument(message.str());
-    }
-
-    paired.emplace_back(root.real(), std::abs(root.imag()));
-    used[i] = true;
-    used[match] = true;
+    next_delay += first;
+    next_gain *= row[first];
+    Roots num;
+    if (first == 0)
+      num = solve_sos_polynomial_roots(row[0], row[1], row[2]);
+    else if (first == 1)
+      num = solve_sos_polynomial_roots(0.0, row[1], row[2]);
+    next_zeros.insert(next_zeros.end(), num.begin(), num.end());
   }
+  if (!std::isfinite(next_gain))
+    throw std::invalid_argument("IirFilter::set_sos: gain overflow");
+  const bool size_changed = sections.size() != sos.size();
+  std::vector<std::array<T, 2>> next_state(sections.size());
+  // Commit only after all validation and allocation have succeeded.
+  sos.swap(sections);
+  zeros.swap(next_zeros);
+  poles.swap(next_poles);
+  state.swap(next_state);
+  gain = next_gain;
+  delay = next_delay;
+  domain = Domain::Digital;
+  if (size_changed)
+    clear_parameter_binding();
+  else
+    sync_parameter_buffers();
+}
 
-  std::sort(paired.begin(), paired.end(), [](const cfloat& lhs, const cfloat& rhs) {
-    if (lhs.real() != rhs.real()) {
-      return lhs.real() < rhs.real();
-    }
-    return lhs.imag() < rhs.imag();
+template <DspSampleT T>
+bool IirFilter<T>::is_stable() const noexcept {
+  return std::all_of(poles.begin(), poles.end(), [&](auto root) {
+    return domain == Domain::Digital ? std::abs(root) < 1.0 : root.real() < 0.0;
   });
-  return paired;
 }
 
-std::size_t 
-get_nearest_root(const std::vector<cfloat>& list, 
-                const cfloat& val, bool must_real) {
-
-  constexpr float tol = std::numeric_limits<float>::epsilon() * 100.f;
-  std::size_t best_idx = std::numeric_limits<std::size_t>::max();
-  float best_dist = std::numeric_limits<float>::max();
-
-  auto almost_real = [&](const cfloat& a) {
-    return std::abs(a.imag()) < tol;
-  };
-
-  for (std::size_t i = 0; i < list.size(); ++i) {
-    if (almost_real(list[i]) == must_real) {
-      float dist = std::abs(val - list[i]);
-      if (dist < best_dist) {
-        best_dist = dist;
-        best_idx = i;
-      }
-    }
+template <DspSampleT T>
+cdouble IirFilter<T>::evaluate(cdouble point) const {
+  if (!is_finite_complex(point))
+    throw std::invalid_argument("IirFilter::evaluate: non-finite point");
+  if (domain == Domain::Analog) {
+    cdouble value(gain);
+    for (auto root : zeros)
+      value *= point - root;
+    for (auto root : poles)
+      value /= point - root;
+    return value;
   }
-
-  if (best_idx == std::numeric_limits<std::size_t>::max()) {
-    std::ostringstream oss;
-    oss << "get_nearest_root: no matching root found for value ("
-        << val.real() << " + " << val.imag() << "j)"
-        << " with must_real=" << must_real << "\n";
-
-    oss << "Candidate roots (" << list.size() << "): [";
-    for (std::size_t i = 0; i < list.size(); ++i) {
-      oss << "(" << list[i].real() << " + " << list[i].imag() << "j)";
-      if (i + 1 < list.size()) oss << ", ";
-    }
-    oss << "]";
-    throw std::runtime_error(oss.str());
-  }
-
-  return best_idx;
+  if (point == cdouble{})
+    throw std::invalid_argument("IirFilter::evaluate: z must not be zero");
+  const cdouble q = 1.0 / point;
+  cdouble value(1.0);
+  for (const auto &row : sos)
+    value *= ((row[2] * q + row[1]) * q + row[0]) / ((row[5] * q + row[4]) * q + row[3]);
+  return value;
 }
 
-template <Number T>
-IirCoeffs<T> 
-zpk_to_sos(const Zpk& filter) {
-  Zpk work = filter;
-  constexpr float tol = std::numeric_limits<float>::epsilon() * 100.f;
-
-  auto count_real = [&](const std::vector<cfloat>& list) {
-    return std::count_if(list.begin(), list.end(),
-        [&](const cfloat& e) { return std::abs(e.imag()) < tol; });
-  };
-
-  // trivial case: no poles, no zeros
-  if (work.poles.empty() && work.zeros.empty()) {
-    return IirCoeffs<T>(BiquadSection<T>(
-        T(1), T(0), T(0), static_cast<T>(work.k), T(0), T(0)));
-  }
-
-  // Balance lengths by ensures both zeros and poles have 
-  // the same length by padding with zeros 
-  // (extra roots at the origin).
-  std::size_t length = std::max(work.poles.size(), work.zeros.size());
-  work.poles.resize(length, {0, 0});
-  work.zeros.resize(length, {0, 0});
-
-  // If odd, pad with zero root for both
-  if (length & 1) {
-    work.poles.push_back({0, 0});
-    work.zeros.push_back({0, 0});
-    ++length;
-  }
-
-  // Enforce conjugate pairing by keeping the one with
-  // postive imaginary part left and real or non-pair complex
-  // are kept as it is.
-  // Note that once we go throgh belows code 
-  // if found one root being complex such as a+bj (the one that left)
-  // we could always making sure its conj a-bj exist
-  work.zeros = pair_conjugates(work.zeros);
-  work.poles = pair_conjugates(work.poles);
-  
-  std::size_t n_sections = length / 2;
-  std::vector<BiquadPair> pairs(n_sections);
-
-  // pick pole closest to unit circle and erase it from original list
-  auto get_nearest_circle_pole = [](std::vector<cfloat>& poles) -> cfloat {
-    if (poles.empty()) {
-      throw std::runtime_error("No poles available");
-    }
-    auto best_it = poles.begin();
-    float best_val = std::abs(std::abs(*best_it) - 1.0f);
-    for (auto it = poles.begin() + 1; it != poles.end(); ++it) {
-      float val = std::abs(std::abs(*it) - 1.0f);
-      if (val < best_val) {
-        best_val = val;
-        best_it = it;
-      }
-    }
-    cfloat p = *best_it;
-    poles.erase(best_it);
-    return p;
-  };
-
-  // Find nearest zero regardless of type
-  auto get_nearest_zero_any = [](const std::vector<cfloat>& zeros, const cfloat& val) -> size_t {
-    if (zeros.empty()) {
-      throw std::runtime_error("No zeros available");
-    }
-    std::size_t best_idx = 0;
-    float best_dist = std::abs(val - zeros[0]);
-    for (std::size_t i = 1; i < zeros.size(); ++i) {
-      float dist = std::abs(val - zeros[i]);
-      if (dist < best_dist) {
-        best_dist = dist;
-        best_idx = i;
-      }
-    }
-    return best_idx;
-  };
-
-
-  auto almost_real = [&](const cfloat& a) {
-    return std::abs(a.imag()) < tol;
-  };
-
-  // Build pole/zero pairs for each SOS
-  // For stability reasons, choose poles with magnitude closest to 1 
-  // ("worst" pole) first. Then find a matching zero 
-  // (either real or complex, nearest in distance).
-  // If pole is complex, pair it with its conjugate; same for zero.
-  // If both are real, just pair two reals.
-  // Each section ends up with (p1,p2,z1,z2).
-  for (std::size_t si = 0; si < n_sections; ++si) {
-    cfloat p1 = get_nearest_circle_pole(work.poles);
-    cfloat p2 {0, 0}, z1 {0, 0}, z2 {0, 0};
-
-    if (almost_real(p1) && count_real(work.poles) == 0) {
-      // Lone real pole, match with nearest real zero
-      std::size_t z1_idx = get_nearest_root(work.zeros, p1, true);
-      z1 = work.zeros[z1_idx];
-      work.zeros.erase(work.zeros.begin() + z1_idx);
-      p2 = z2 = {0, 0};  // First-order section
-    } else {
-      std::size_t z1_idx;
-      if (!almost_real(p1) && count_real(work.zeros) == 1) {
-        // Complex pole and exactly one real zero remaining - force complex zero
-        z1_idx = get_nearest_root(work.zeros, p1, false);  // MUST be complex
-      } else {
-        // Pick nearest zero regardless of type
-        z1_idx = get_nearest_zero_any(work.zeros, p1);     // Any type allowed
-      }
-      z1 = work.zeros[z1_idx];
-      work.zeros.erase(work.zeros.begin() + z1_idx);
-
-      if (!almost_real(p1)) {
-        // Complex pole - automatically get conjugate
-        p2 = cfloat(p1.real(), -p1.imag());
-        if (!almost_real(z1)) {
-          // Complex zero - automatically get conjugate
-          z2 = cfloat(z1.real(), -z1.imag());
-        } else {
-          // Real zero - find another real zero
-          std::size_t z2_idx = get_nearest_root(work.zeros, p1, true);
-          z2 = work.zeros[z2_idx];
-          work.zeros.erase(work.zeros.begin() + z2_idx);
-        }
-      } else {
-        // Real pole
-        if (!almost_real(z1)) {
-          // Complex zero - automatically get conjugate
-          z2 = cfloat(z1.real(), -z1.imag());
-          // Find another real pole
-          std::size_t p2_idx = get_nearest_root(work.poles, p1, true);
-          p2 = work.poles[p2_idx];
-          work.poles.erase(work.poles.begin() + p2_idx);
-        } else {
-          // Real zero - find another real pole and real zero
-          std::size_t p2_idx = get_nearest_root(work.poles, p1, true);
-          p2 = work.poles[p2_idx];
-          work.poles.erase(work.poles.begin() + p2_idx);
-          
-          std::size_t z2_idx = get_nearest_root(work.zeros, p2, true);
-          z2 = work.zeros[z2_idx];
-          work.zeros.erase(work.zeros.begin() + z2_idx);
-        }
-      }
-    }
-
-    pairs[si] = {p1, p2, z1, z2};
-  }
-  
-  // Finally convert each pair into SOS biquad
-  // Each (z1,z2,p1,p2) pair is converted to polynomial 
-  // coefficients (numerator and denominator).
-  // First section carries the gain k; all others get gain = 1.
-  // They reverse the order (n_sections - 1 - si) 
-  // so that numerically worst sections appear last (common trick for stability).
-  std::vector<BiquadSection<T>> sections;
-  sections.reserve(n_sections);
-  for (std::size_t si = 0; si < n_sections; ++si) {
-    const float gain = (si == 0 ? work.k : 1.0f);
-    sections.push_back(
-        zpk_to_biquad<T>(pairs[n_sections - 1 - si], gain));
-  }
-
-  // Go through IirCoeffs so every runtime section is normalized to a0 == 1.
-  return IirCoeffs<T>(std::move(sections));
+template <DspSampleT T>
+cdouble IirFilter<T>::response(double frequency, double fs) const {
+  require_domain(Domain::Digital);
+  require_positive_finite(fs, "fs");
+  if (!std::isfinite(frequency))
+    throw std::invalid_argument("IirFilter::response: non-finite frequency");
+  return evaluate(std::polar(1.0, 2.0 * kPiDouble * frequency / fs));
 }
 
-template IirCoeffs<float>
-    adptsysc::zpk_to_sos<float>(const adptsysc::Zpk&);
-template IirCoeffs<cfloat>
-    adptsysc::zpk_to_sos<cfloat>(const adptsysc::Zpk&);
-
-float f_prewarp(float freq, float fs) {
-  freq = 2 * freq / fs;
-  fs = 2.0f;
-  float f_warp = 2 * fs * std::tan(kPi * freq / fs);
-  return f_warp;
+template <DspSampleT T>
+void IirFilter<T>::export_zpk(const fs::path &prefix) const {
+  auto write_roots = [&](std::string_view suffix, const Roots &roots) {
+    std::ofstream out(prefix.string() + std::string(suffix));
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out << std::setprecision(17) << "real,imag,mult\n";
+    for (auto root : roots)
+      out << root.real() << ',' << root.imag() << ",1\n";
+  };
+  write_roots("_zeros.csv", zeros);
+  write_roots("_poles.csv", poles);
+  std::ofstream meta(prefix.string() + "_meta.txt");
+  meta.exceptions(std::ios::badbit | std::ios::failbit);
+  meta << std::setprecision(17) << "title=IIR filter\nk=" << gain << "\ndelay=" << delay << "\n";
 }
 
-Zpk bilinear(const Zpk& filter, const float fs) {
-  using T = cfloat;
-  const float fs2 = 2.0f * fs;
-  Zpk res;
-
-  res.zeros.reserve(filter.zeros.size());
-  for (const auto& zero : filter.zeros) {
-    res.zeros.emplace_back((fs2 + zero) / (fs2 - zero));
-  }
-
-  res.poles.reserve(filter.poles.size());
-  for (const auto& pole : filter.poles) {
-    res.poles.emplace_back((fs2 + pole) / (fs2 - pole));
-  }
-
-  // Pad zeros with -1 if needed (to match pole count)
-  if (res.zeros.size() < res.poles.size()) {
-    res.zeros.resize(res.poles.size(), T(-1.0f));
-  }
-
-  auto calc_prod = [&](const std::vector<T>& vec) {
-    return std::accumulate(vec.begin(), vec.end(), T(1.0f),
-      [fs2](const auto& a, const auto& b) { return a * (fs2 - b); });
-  };
-
-  T np = calc_prod(filter.zeros);
-  T dp = calc_prod(filter.poles);
-
-  res.k = filter.k * std::real(np / dp);
-
-  return res;
-}
-
-template <typename F>
-static std::vector<cfloat> 
-flatten_transform(const std::vector<cfloat>& vec, F f) {
-  // A temporary vector to hold the transformed ranges.
-  auto xform_ranges = vec | std::views::transform(f);
-
-  std::vector<cfloat> res;
-
-  for (const auto& inner_range : xform_ranges) {
-    for (const auto& elem : inner_range) {
-      res.push_back(elem);
-    }
-  }
-  return res;
-}
-
-static cfloat
-product_of_negated_roots(const std::vector<cfloat>& roots) {
-  cfloat product(1.0f, 0.0f);
-  for (const cfloat root : roots) {
-    product *= -root;
-  }
-  return product;
-}
-
-Zpk iirlp2hp_s(const Zpk& lpf, const float wc) {
-  Zpk hpf;
-  auto transform = [wc](const cfloat& s) {
-    return wc / s;
-  };
-
-  hpf.zeros = flatten_transform(lpf.zeros, [transform](const cfloat& zero) {
-    return std::vector<cfloat>{transform(zero)};
-  });
-  hpf.poles = flatten_transform(lpf.poles, [transform](const cfloat& pole) {
-    return std::vector<cfloat>{transform(pole)};
-  });
-
-  // Each low-pass zero at infinity becomes a high-pass zero at s = 0.
-  hpf.zeros.resize(hpf.poles.size(), cfloat(0.0f, 0.0f));
-  hpf.k = lpf.k * std::real(product_of_negated_roots(lpf.zeros) /
-                             product_of_negated_roots(lpf.poles));
-  return hpf;
-}
-
-Zpk iirlp2bp_s(const Zpk& lpf, const float wc, const float bw) {
-  Zpk lpf_scaled, bpf;
-  // Scale poles and zeros to desired bandwidth
-  auto scale_plzro = [bw](const cfloat& val) -> cfloat {
-    return 0.5f * bw * val;
-  };
-  lpf_scaled.zeros = flatten_transform(lpf.zeros, [scale_plzro](const cfloat& val) {
-    return std::vector<cfloat>{scale_plzro(val)};
-  });
-  lpf_scaled.poles = flatten_transform(lpf.poles, [scale_plzro](const cfloat& val) {
-    return std::vector<cfloat>{scale_plzro(val)};
-  });
-
-  auto get_quad_eqsol = [wc](const cfloat& s) -> std::vector<cfloat> {
-    const cfloat s_sqr = s * s;
-    const cfloat wc_sqr = cfloat(wc * wc, 0.0f);
-    const cfloat term = std::sqrt(s_sqr - wc_sqr);
-    return std::vector<cfloat>{s + term, s - term};
-  };
-
-  bpf.zeros = flatten_transform(lpf_scaled.zeros, get_quad_eqsol);
-  bpf.poles = flatten_transform(lpf_scaled.poles, get_quad_eqsol);
-  bpf.zeros.resize(bpf.zeros.size() + lpf.poles.size() - lpf.zeros.size(), cfloat(0));
-  bpf.k = lpf.k * std::pow(bw, lpf.poles.size() - lpf.zeros.size());
-
-  return bpf;
-}
-
-Zpk iirlp2bs_s(const Zpk& lpf, const float wc, const float bw) {
-  Zpk lpf_scaled, bsf;
-  // Scale poles and zeros to desired bandwidth
-  auto scale_plzro = [bw](const cfloat& val) -> cfloat {
-    return (0.5f * bw) / val;
-  };
-
-  lpf_scaled.zeros = flatten_transform(lpf.zeros, [scale_plzro](const cfloat& val) {
-    return std::vector<cfloat>{scale_plzro(val)};
-  });
-
-  lpf_scaled.poles = flatten_transform(lpf.poles, [scale_plzro](const cfloat& val) {
-    return std::vector<cfloat>{scale_plzro(val)};
-  });
-
-  auto get_quad_eqsol = [wc](const cfloat& s) -> std::vector<cfloat> {
-    const cfloat s_sqr = s * s;
-    const cfloat wc_sqr = cfloat(wc * wc, 0.0f);
-    const cfloat term = std::sqrt(s_sqr - wc_sqr);
-    return std::vector<cfloat>{s + term, s - term};
-  };
-
-  bsf.zeros = flatten_transform(lpf_scaled.zeros, get_quad_eqsol);
-  bsf.poles = flatten_transform(lpf_scaled.poles, get_quad_eqsol);
-  bsf.zeros.resize(bsf.zeros.size() + lpf.poles.size() - lpf.zeros.size(), cfloat(0, wc));
-  bsf.zeros.resize(bsf.zeros.size() + lpf.poles.size() - lpf.zeros.size(), cfloat(0, -wc));
-  bsf.k = lpf.k * std::real(product_of_negated_roots(lpf.zeros) /
-                             product_of_negated_roots(lpf.poles));
-
-  return bsf;
-}
-
-Zpk iirlp2lp_z(const Zpk& proto, const float fc, 
-  const float fs, const float fc_new, const float fs_new
-) {
-  Zpk res;
-  
-  // Normalized frequencies
-  float wc_orig = fc / (fs / 2.0f) * kPi ;
-  float wc_new = fc_new / (fs_new / 2.0f) * kPi;
-  float alpha = std::sin((wc_orig - wc_new) / 2.0f) / 
-                std::sin((wc_orig + wc_new) / 2.0f);
-
-  for (auto z : proto.zeros) {
-    // Check if zero is finite before transformation
-    if (std::isfinite(z.real()) && std::isfinite(z.imag())) {
-      cfloat z_new = (z + alpha) / (1.0f + alpha * z);
-      res.zeros.emplace_back(z_new);
-    } else {
-      // Handle infinite zeros by mapping to appropriate finite location
-      res.zeros.emplace_back(-1.0f / alpha); 
-    }
-  }
-
-  // Transform poles
-  for (auto p : proto.poles) {
-    cfloat p_new = (p + alpha) / (1.0f + alpha * p);
-    res.poles.push_back(p_new);
-  }
-
-  // Gain calculation
-  auto dc_gain = [](const Zpk& zpk) -> cfloat {
-    cfloat H = 1.0;
-    for (const auto& z : zpk.zeros) {
-      H *= (1.0f - z);
-    }
-    for (const auto& p : zpk.poles) {
-      H /= (1.0f - p);
-    }
-    return H;
-  };
-
-  cfloat H_proto_dc = dc_gain(proto);
-  cfloat H_new_dc = dc_gain(res);
-  
-  if (std::abs(H_new_dc) > 1e-12f) {
-      res.k = proto.k * (std::abs(H_proto_dc) / std::abs(H_new_dc));
+template <DspSampleT T>
+json IirFilter<T>::get_hyperparams() const {
+  json config = {{"otype", "iir_filter"}, {"n_params", n_params()}};
+  if (domain == Domain::Digital) {
+    config["domain"] = "digital";
+    config["n_sections"] = sos.size();
+    config["sos_order"] = "b0,b1,b2,a0,a1,a2";
+    config["sos"] = sos;
   } else {
-      res.k = proto.k;
+    const auto serialize_roots = [](const Roots &roots) {
+      json values = json::array();
+      for (cdouble root : roots)
+        values.push_back({root.real(), root.imag()});
+      return values;
+    };
+    config["domain"] = "analog";
+    config["zeros"] = serialize_roots(zeros);
+    config["poles"] = serialize_roots(poles);
+    config["gain"] = gain;
   }
-
-  return res;
+  return config;
 }
 
-// helper: evaluate ZPK at complex point z
-static cfloat 
-eval_zpk_at(const Zpk& zpk, const cfloat z_eval) {
-  cfloat H(1.0f, 0.0f);
-  for (auto z : zpk.zeros) {
-    // if there's an explicit "infinite" marker,
-    // skip here (we handle infinite zeros by explicit finite placements)
-    if (!std::isinf(z.real()) && !std::isinf(z.imag()))
-      H *= (z_eval - z);
+template <DspSampleT T>
+void IirFilter<T>::update_hyperparams(const json &config) {
+  if (!config.is_object())
+    throw std::invalid_argument("IirFilter::update_hyperparams: expected a coefficient object");
+  if (config.contains("otype") && config.at("otype") != "iir_filter")
+    throw std::invalid_argument("IirFilter::update_hyperparams: otype must be iir_filter");
+
+  const auto read_real = [](const json &value) {
+    if (!value.is_number())
+      throw std::invalid_argument("IirFilter::update_hyperparams: coefficient components must be numbers");
+    const double result = value.get<double>();
+    if (!std::isfinite(result))
+      throw std::invalid_argument("IirFilter::update_hyperparams: non-finite coefficient");
+    return result;
+  };
+  const auto check_metadata = [&](const IirFilter &candidate) {
+    if (config.contains("n_params") && config.at("n_params") != candidate.n_params())
+      throw std::invalid_argument("IirFilter::update_hyperparams: n_params does not match coefficients");
+    if (config.contains("n_sections") && config.at("n_sections") != candidate.get_num_sections())
+      throw std::invalid_argument("IirFilter::update_hyperparams: n_sections does not match coefficients");
+  };
+  const json requested_domain = config.value("domain", json("digital"));
+  if (requested_domain != "digital" && requested_domain != "analog")
+    throw std::invalid_argument("IirFilter::update_hyperparams: domain must be digital or analog");
+
+  if (config.contains("sos")) {
+    if (requested_domain != "digital" || !config.at("sos").is_array())
+      throw std::invalid_argument("IirFilter::update_hyperparams: SOS coefficients require the digital domain");
+    if (config.contains("sos_order") && config.at("sos_order") != "b0,b1,b2,a0,a1,a2")
+      throw std::invalid_argument("IirFilter::update_hyperparams: unsupported SOS coefficient order");
+    if (config.contains("zeros") || config.contains("poles") || config.contains("gain"))
+      throw std::invalid_argument("IirFilter::update_hyperparams: choose either SOS or root coefficients");
+    std::vector<Sos> sections;
+    for (const auto &row : config.at("sos")) {
+      if (!row.is_array() || row.size() != 6)
+        throw std::invalid_argument("IirFilter::update_hyperparams: each SOS row must have six coefficients");
+      Sos section;
+      for (std::size_t i = 0; i < section.size(); ++i)
+        section[i] = read_real(row[i]);
+      sections.push_back(section);
+    }
+    const IirFilter candidate(std::move(sections));
+    check_metadata(candidate);
+    set_sos(candidate.sos);
+    return;
   }
-  for (auto pp : zpk.poles) {
-    H /= (z_eval - pp);
-  }
-  return H;
+
+  if (!config.contains("zeros") || !config.contains("poles") || !config.contains("gain"))
+    throw std::invalid_argument("IirFilter::update_hyperparams: expected SOS or zeros/poles/gain coefficients");
+  const auto read_roots = [&](const json &values) {
+    if (!values.is_array())
+      throw std::invalid_argument("IirFilter::update_hyperparams: roots must be arrays of [real,imag]");
+    Roots roots;
+    for (const auto &value : values) {
+      if (!value.is_array() || value.size() != 2)
+        throw std::invalid_argument("IirFilter::update_hyperparams: each root must be [real,imag]");
+      roots.emplace_back(read_real(value[0]), read_real(value[1]));
+    }
+    return roots;
+  };
+  const Domain next_domain = requested_domain == "analog" ? Domain::Analog : Domain::Digital;
+  const auto candidate = from_roots(read_roots(config.at("zeros")), read_roots(config.at("poles")),
+                                    read_real(config.at("gain")), next_domain);
+  check_metadata(candidate);
+  if (next_domain == Domain::Digital)
+    set_sos(candidate.sos);
+  else
+    *this = candidate;
 }
 
-Zpk iirlp2hp_z(const Zpk& proto, const float fc, 
-  const float fs, const float fc_new, const float fs_new) {
-  Zpk res;
+template <DspSampleT T>
+void IirFilter<T>::set_params_impl(T *parameters, T *inference_params, T *gradients) {
+  try {
+    if (!parameters) {
+      if (inference_params || gradients)
+        throw std::invalid_argument("IirFilter::set_params: parameters must accompany inference/gradient buffers");
+      clear_parameter_binding();
+      return;
+    }
+    require_domain(Domain::Digital);
+    std::vector<Sos> sections(sos.size());
+    for (std::size_t section = 0; section < sections.size(); ++section) {
+      for (std::size_t coefficient = 0; coefficient < 6; ++coefficient) {
+        const T value = parameters[6 * section + coefficient];
+        if (std::imag(value) != 0.0)
+          throw std::invalid_argument("IirFilter::set_params: SOS coefficients must be real");
+        sections[section][coefficient] = static_cast<double>(std::real(value));
+      }
+    }
+    this->params = parameters;
+    this->infer_params = inference_params;
+    this->grads = gradients;
+    set_sos(std::move(sections));
+    bound_buffers = {parameters, inference_params, gradients};
+  } catch (...) {
+    this->params = bound_buffers[0];
+    this->infer_params = bound_buffers[1];
+    this->grads = bound_buffers[2];
+    throw;
+  }
+}
 
-  float wc_orig = 2.0f * kPi * (fc / fs);
-  float wc_new = 2.0f * kPi * (fc_new / fs_new);
-  float alpha = - std::cos((wc_orig + wc_new) / 2.0f)
-                / std::cos((wc_orig - wc_new) / 2.0f);
-
-  res.zeros.reserve(proto.zeros.size());
-  for (auto zhat : proto.zeros) {
-    if (std::isinf(zhat.real()) || std::isinf(zhat.imag())) {
-      cfloat znew = (-1.0f / alpha);
-      res.zeros.emplace_back(znew);
-    } else {
-      cfloat znew = -(zhat + alpha) / (1.0f + alpha * zhat);
-      res.zeros.emplace_back(znew);
+template <DspSampleT T>
+void IirFilter<T>::init_params(float *full_precision) {
+  require_domain(Domain::Digital);
+  if (!full_precision)
+    throw std::invalid_argument("IirFilter::init_params: null output buffer");
+  std::vector<float> initial;
+  initial.reserve(n_params());
+  for (const auto &row : sos) {
+    for (double value : row) {
+      const float coefficient = static_cast<float>(value);
+      if (!std::isfinite(coefficient))
+        throw std::invalid_argument("IirFilter::init_params: coefficient outside float range");
+      initial.push_back(coefficient);
     }
   }
-
-  res.poles.reserve(proto.poles.size());
-  for (auto phat : proto.poles) {
-    cfloat pnew = -(phat + alpha) / (1.0f + alpha * phat);
-    res.poles.emplace_back(pnew);
-  }
-
-  cfloat z_proto_eval = std::exp(cfloat(0.0f, wc_orig));
-  cfloat z_new_eval = std::exp(cfloat(0.0f, wc_new));
-  
-  cfloat H_proto_gain = eval_zpk_at(proto, z_proto_eval);
-  cfloat H_new_gain = eval_zpk_at(res, z_new_eval);
-
-  // Use complex division to preserve phase information
-  if (std::abs(H_new_gain) > 1e-12f) {
-    res.k = proto.k * std::abs(H_proto_gain / H_new_gain);
-  } else {
-    res.k = proto.k;
-  }
-
-  return res;
+  std::copy(initial.begin(), initial.end(), full_precision);
 }
 
-using RootPairs = std::pair<cfloat, cfloat>;
-
-// Solve quadratic A z^2 + B z + C = 0 (returns two roots)
-static RootPairs 
-solve_quad(cfloat A, cfloat B, cfloat C) {
-  cfloat disc = std::sqrt(B * B - cfloat(4.0f) * A * C);
-  cfloat twoA = cfloat(2.0f) * A;
-  return {(-B + disc) / twoA, (-B - disc) / twoA};
-}
-
-// Holton bandpass transform G_bp(z) from Table 8.2:
-// G(z) = - (z^2 - alpha(1+beta) z + beta) / (beta z^2 - alpha(1+beta) z + 1)
-static cfloat 
-iirlp2bp_gz(const cfloat z, const float alpha, const float beta) {
-  cfloat z2 = z * z;
-  cfloat num = z2 - (alpha * (1.0f + beta)) * z + beta;
-  cfloat den = beta * z2 - (alpha * (1.0f + beta)) * z + cfloat(1.0f, 0.0f);
-  // stability check
-  if (std::abs(den) < 1e-12f) {
-    return cfloat(std::numeric_limits<float>::infinity(), 0.0f);
-  }
-  return -num / den;
-}
-
-Zpk iirlp2bp_z(const Zpk& proto, const float fc, 
-               const float fs, const float f1,
-               const float f2, const float fs_new) {
-  Zpk res;
-  float wc_hat = 2.0f * kPi * (fc / fs);
-  float w1 = 2.0f * kPi * (f1 / fs_new);
-  float w2 = 2.0f * kPi * (f2 / fs_new);
-  float dw = w2 - w1;
-  float alpha = std::cos((w2 + w1) / 2.0f) / std::cos((w2 - w1) / 2.0f);
-  float beta = -std::sin((dw - wc_hat) / 2.0f) / std::sin((dw + wc_hat) / 2.0f);
-
-  // Transform each prototype pole ->
-  // two new poles using quadratic coefficients derived:
-  // A = beta * r + 1
-  // B = -alpha(1+beta)(r + 1)
-  // C = r + beta
-  res.poles.reserve(proto.poles.size() * 2);
-  for (auto r : proto.poles) {
-    cfloat A = beta * r + cfloat(1.0f, 0.0f);
-    cfloat B = -(alpha * (1.0f + beta)) * (r + cfloat(1.0f, 0.0f));
-    cfloat C = r + cfloat(beta, 0.0f);
-    auto roots = solve_quad(A, B, C);
-    res.poles.emplace_back(roots.first);
-    res.poles.emplace_back(roots.second);
-  }
-
-  // Zeros: infinite prototype zeros map to
-  // band-edge zeros at e^{j w1}, e^{j w2}
-  res.zeros.reserve(proto.zeros.size() * 2);
-  
-  for (auto r : proto.zeros) {
-    if (std::isinf(r.real()) || std::isinf(r.imag())) {
-      res.zeros.emplace_back(1.0f);
-      res.zeros.emplace_back(-1.0f);
-    } else {
-      cfloat A = beta * r + cfloat(1.0f, 0.0f);
-      cfloat B = -(alpha * (1.0f + beta)) * (r + cfloat(1.0f, 0.0f));
-      cfloat C = r + cfloat(beta, 0.0f);
-      auto roots = solve_quad(A, B, C);
-      res.zeros.emplace_back(roots.first);
-      res.zeros.emplace_back(roots.second);
-    }
-  }
-
-  // --- Gain normalization ---
-  // Choose band-center omega0
-  float bw_ratio = (w2 - w1) / 0.5f * ((w2 + w1));
-  float w_center = 0.5f * ((w2 + w1));
-  if (bw_ratio > 0.5f) 
-    w_center = std::sqrt(w2 * w1);
-
-  cfloat z_center = std::exp(cfloat(0.0f, w_center));
-  cfloat gz_center = iirlp2bp_gz(z_center, alpha, beta);
-
-  cfloat H_proto = eval_zpk_at(proto, gz_center);
-
-  Zpk tmp = res;
-  tmp.k = proto.k;
-  cfloat H_trans = eval_zpk_at(tmp, z_center);
-
-  if (std::abs(H_trans) > 1e-12f) {
-    res.k = proto.k * (std::abs(H_proto) / std::abs(H_trans));
-  } else {
-    res.k = proto.k;  // fallback
-  }
-
-  return res;
-}
-
-// Holton bandstop transform G_bs(z) from Table 8.2:
-// G(z) = (z^2 - alpha(1-beta) z - beta) / (-beta z^2 - alpha(1-beta) z + 1)
-static cfloat 
-iirlp2bs_gz(const cfloat z, const float alpha, const float beta) {
-  cfloat z2 = z * z;
-  cfloat num = z2 - (alpha * (1.0f - beta)) * z - beta;
-  cfloat den = -beta * z2 - (alpha * (1.0f - beta)) * z + cfloat(1.0f, 0.0f);
-  return num / den;
-}
-
-Zpk iirlp2bs_z(const Zpk& proto, const float fc, 
-               const float fs, const float f1,
-               const float f2, const float fs_new) {
-  Zpk res;
-
-  // Convert to radians/sample
-  float wc_hat = 2.0f * kPi * (fc / fs);
-  float w1 = 2.0f * kPi * (f1 / fs_new);
-  float w2 = 2.0f * kPi * (f2 / fs_new);
-  float dw = w2 - w1;
-  float w_center  = (w1 + w2) * 0.5f;
-  cfloat z_center = std::exp(cfloat(0.0f, w_center)); 
-  // Bandstop transformation parameters (from Holton Table 8.2)
-  float alpha = std::cos((w2 + w1) / 2.0f) / std::cos(dw / 2.0f);
-  float beta = -std::cos((dw + wc_hat) / 2.0f) / std::cos((dw - wc_hat) / 2.0f);
-
-  // Transform poles using CORRECTED coefficients from your Python implementation:
-  // A = beta * r + 1
-  // B = alpha(1-beta)(r - 1)   NOTE: Positive sign, not negative!
-  // C = -(r + beta)
-  res.poles.reserve(proto.poles.size() * 2);
-  for (auto r : proto.poles) {
-    cfloat A = beta * r + cfloat(1.0f, 0.0f);
-    cfloat B = (alpha * (1.0f - beta)) * (r - cfloat(1.0f, 0.0f));
-    cfloat C = -(r + cfloat(beta, 0.0f));
-    
-    auto roots = solve_quad(A, B, C);
-    res.poles.emplace_back(roots.first);
-    res.poles.emplace_back(roots.second);
-    
-  }
-
-  res.zeros.reserve(proto.zeros.size() * 2);
-  for (auto r : proto.zeros) {
-    if (std::isinf(r.real()) || std::isinf(r.imag())) {
-      // map infinite zeros to center of stop bands
-      res.zeros.emplace_back(z_center);
-      res.zeros.emplace_back(std::conj(z_center));
-    } else {
-      cfloat A = beta * r + cfloat(1.0f, 0.0f);
-      cfloat B = (alpha * (1.0f - beta)) * (r - cfloat(1.0f, 0.0f));
-      cfloat C = -(r + cfloat(beta, 0.0f));
-      
-      auto roots = solve_quad(A, B, C);
-      res.zeros.emplace_back(roots.first);
-      res.zeros.emplace_back(roots.second);
-    }
-  }
-
-  cfloat z_w0 = std::exp(cfloat(0.0f, wc_hat));  // z = e^{jωc_hat}
-  cfloat g_z = iirlp2bs_gz(z_w0, alpha, beta);
-  
-  // Evaluate prototype at the mapped frequency G(z_w0)
-  cfloat H_proto = eval_zpk_at(proto, g_z);
-  
-  Zpk tmp = res;
-  tmp.k = proto.k;
-  cfloat H_trans = eval_zpk_at(tmp, z_w0);
-  
-  if (std::abs(H_trans) > 1e-12f) {
-    res.k = proto.k * std::abs(H_proto) / std::abs(H_trans);
-  } else {
-    res.k = proto.k;
-  }
-
-  return res;
-}
-
-}  // namespace adptsysc
+template class IirFilter<float>;
+template class IirFilter<double>;
+template class IirFilter<cfloat>;
+template class IirFilter<cdouble>;
+} // namespace adptsysc

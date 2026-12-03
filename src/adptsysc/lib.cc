@@ -4,8 +4,7 @@
 
 namespace adptsysc {
 
-MappedFile* open_file_impl(const std::string& path, 
-                           std::string& error) {
+MappedFile *open_file_impl(const std::string &path, std::string &error) {
   i64 fd = ::open(path.c_str(), O_RDONLY);
   if (fd == -1) {
     if (errno != ENOENT)
@@ -22,8 +21,7 @@ MappedFile* open_file_impl(const std::string& path,
   mf->size = st.st_size;
 
   if (st.st_size > 0) {
-    mf->data = (u8 *)mmap(nullptr, st.st_size, PROT_READ | PROT_WRITE,
-                          MAP_PRIVATE, fd, 0);
+    mf->data = (u8 *)mmap(nullptr, st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
     if (mf->data == MAP_FAILED)
       error = path + ": mmap failed: " + errno_string();
   }
@@ -40,7 +38,7 @@ std::string errno_string() {
   return std::strerror(errno);
 }
 
-void get_random_bytes(u8* buf, i64 size) {
+void get_random_bytes(u8 *buf, i64 size) {
   std::random_device rand;
   i64 i = 0;
 

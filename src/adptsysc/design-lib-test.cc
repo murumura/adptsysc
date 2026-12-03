@@ -1,3 +1,4 @@
+#include <adptsysc/sysc-cmplxmul-common.hh>
 #include <adptsysc/design-lib.hh>
 #include <gtest/gtest.h>
 using namespace adptsysc;
@@ -8,26 +9,21 @@ TEST(OLSFFTConvTest, DeterministicExample) {
   constexpr int N = 8;
 
   Eigen::VectorXf x(L);
-  x << 0.2f, -0.1f, 0.4f, 0.7f, -0.5f, 0.3f, 0.9f, -0.2f,
-       0.1f, 0.6f, -0.4f, 0.8f, -0.3f, 0.5f, 0.2f, -0.6f;
+  x << 0.2f, -0.1f, 0.4f, 0.7f, -0.5f, 0.3f, 0.9f, -0.2f, 0.1f, 0.6f, -0.4f, 0.8f, -0.3f, 0.5f, 0.2f, -0.6f;
 
   Eigen::VectorXf h(M);
   h << 0.3f, -0.2f, 0.5f, 0.1f, -0.4f;
 
   Eigen::VectorXf y_ref(20);
-  y_ref << 
-    0.06f, -0.07f, 0.24f, 0.10f, -0.18f,
-    0.62f, -0.13f, -0.42f, 0.75f, 0.03f,
-   -0.57f, 0.71f, -0.43f, 0.33f, 0.05f,
-   -0.32f, 0.39f, -0.48f, -0.14f, 0.24f;
+  y_ref << 0.06f, -0.07f, 0.24f, 0.10f, -0.18f, 0.62f, -0.13f, -0.42f, 0.75f, 0.03f, -0.57f, 0.71f, -0.43f, 0.33f,
+      0.05f, -0.32f, 0.39f, -0.48f, -0.14f, 0.24f;
 
   auto y = olsfft_conv<float>(x, h, N);
 
   EXPECT_EQ(y.size(), y_ref.size());
 
   for (int i = 0; i < y.size(); ++i) {
-    EXPECT_NEAR(y[i], y_ref[i], 1e-5)
-        << "Mismatch at index " << i;
+    EXPECT_NEAR(y[i], y_ref[i], 1e-5) << "Mismatch at index " << i;
   }
 }
 
@@ -67,14 +63,8 @@ TEST(EigenFFTWrapperTest, ComplexRoundTrip) {
   using FFTMode = FFTT::FFTMode;
 
   const std::vector<CxT> in{
-      CxT(1.0f, 0.0f),
-      CxT(2.0f, -1.0f),
-      CxT(-0.5f, 0.25f),
-      CxT(0.0f, 0.75f),
-      CxT(-1.0f, -0.5f),
-      CxT(0.25f, 0.0f),
-      CxT(0.5f, 1.0f),
-      CxT(-0.75f, 0.5f),
+      CxT(1.0f, 0.0f),   CxT(2.0f, -1.0f), CxT(-0.5f, 0.25f), CxT(0.0f, 0.75f),
+      CxT(-1.0f, -0.5f), CxT(0.25f, 0.0f), CxT(0.5f, 1.0f),   CxT(-0.75f, 0.5f),
   };
 
   FFTT fft(FFTMode::Complex, in.size());
@@ -89,4 +79,15 @@ TEST(EigenFFTWrapperTest, ComplexRoundTrip) {
     EXPECT_NEAR(recovered[i].real(), in[i].real(), 1e-5f);
     EXPECT_NEAR(recovered[i].imag(), in[i].imag(), 1e-5f);
   }
+}
+
+TEST(ComplexPlainArithmetic, MultiplicationAndFirstOperandConjugation) {
+  const ComplexPlain<int> first{1, 2};
+  const ComplexPlain<int> second{3, 4};
+  const auto product = complex_multiply_plain(first, second);
+  EXPECT_EQ(product.re, -5);
+  EXPECT_EQ(product.im, 10);
+  const auto conjugated = complex_conj_multiply_plain(first, second);
+  EXPECT_EQ(conjugated.re, 11);
+  EXPECT_EQ(conjugated.im, -2);
 }

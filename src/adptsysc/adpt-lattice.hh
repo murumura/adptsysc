@@ -15,9 +15,8 @@ public:
   using RealMat = Eigen::Matrix<RealT, Eigen::Dynamic, Eigen::Dynamic>;
   using Base::allocate;
 
-  explicit LatticeRLSOptimizer(const json& params = json::object())
-      : LatticeRLSOptimizer(params, Method::Posterior, "lattice_rls") {
-  }
+  explicit LatticeRLSOptimizer(const json &params = json::object())
+      : LatticeRLSOptimizer(params, Method::Posterior, "lattice_rls") {}
 
   void reset() override {
     Base::reset();
@@ -49,23 +48,24 @@ public:
     update_hyperparams({{"lambda", value}});
   }
 
-  void step_update(const AFStepState<SampleT>& state,
-                   Eigen::Ref<WorkVec> weights,
-                   Eigen::Ref<CoeffVec>* coeffs = nullptr) override {
+  void step_update(const AFStepState<SampleT> &state, Eigen::Ref<WorkVec> weights,
+                   Eigen::Ref<CoeffVec> *coeffs = nullptr) override {
     const WorkVec x = this->check_step(state, weights, coeffs);
-    adaptive_detail::require(x.imag().cwiseAbs().maxCoeff() <= this->eps &&
-                               std::abs(std::imag(WorkT(state.d))) <= this->eps,
-                             "these Diniz lattice recursions require real-valued data");
-    if (check_history) {
+
+    const bool is_x_real = (x.imag().cwiseAbs().maxCoeff() <= this->eps);
+    const bool is_d_real = (std::abs(std::imag(WorkT(state.d))) <= this->eps);
+    require_arg(is_x_real && is_d_real, "these Diniz lattice recursions require real-valued data");
+
+    if (check_history && this->n_weights > 1) {
       const RealT tolerance = std::sqrt(std::numeric_limits<RealT>::epsilon());
-      if (this->n_weights > 1) {
-        adaptive_detail::require(x.tail(x.size() - 1).isApprox(previous_input.head(x.size() - 1), tolerance),
-                                 "lattice input must be a causal stream regressor with zero initial history");
-      }
+      const bool is_causal = x.tail(x.size() - 1).isApprox(previous_input.head(x.size() - 1), tolerance);
+      require_arg(is_causal, "lattice input must be a causal stream regressor with zero initial history");
     }
+
     if (this->n_iters == 0) {
-      adaptive_detail::require(weights.isZero(this->eps), "lattice initial direct weights must be zero");
+      require_arg(weights.isZero(this->eps), "lattice initial direct weights must be zero");
     }
+
     this->last_error = WorkT(state.d) - weights.dot(x);
     RealVec direct;
     if (method == Method::Normalized) {
@@ -73,34 +73,37 @@ public:
     } else {
       direct = unnormalized_step(qd(std::real(x[0])), qd(std::real(WorkT(state.d))));
     }
+
     weights = direct.template cast<WorkT>();
     previous_input = x;
     this->finish_step(weights, coeffs);
   }
 
-  void update_hyperparams(const json& params) override {
+  void update_hyperparams(const json &params) override {
     const auto common = this->read_step_params(params);
     RealT next_lambda = adaptive_detail::real_param(params, "lambda", lambda);
     next_lambda = adaptive_detail::real_param(params, "lam", next_lambda);
     const RealT next_epsilon = adaptive_detail::real_param(params, "epsilon", epsilon);
+
     AdaptiveQuantizer<RealT> next_data(params.value("data_bits", data_quantizer.bits()),
                                        params.value("data_frac_bits", data_quantizer.fractional_bits()));
     AdaptiveQuantizer<RealT> next_coef(params.value("coef_bits", coef_quantizer.bits()),
                                        params.value("coef_frac_bits", coef_quantizer.fractional_bits()));
     AdaptiveQuantizer<RealT> next_state(params.value("state_bits", state_quantizer.bits()),
                                         params.value("state_frac_bits", state_quantizer.fractional_bits()));
+
     const bool next_history = params.value("check_history", check_history);
-    adaptive_detail::require(next_lambda > 0 && next_lambda <= 1 && next_epsilon > 0,
-                             "lattice RLS requires 0 < lambda <= 1 and epsilon > 0");
+    const bool valid_params = (next_lambda > 0) && (next_lambda <= 1) && (next_epsilon > 0);
+    require_arg(valid_params, "lattice RLS requires 0 < lambda <= 1 and epsilon > 0");
+
     if (method == Method::Quantized) {
-      adaptive_detail::require(next_state.real(next_epsilon) > 0 && next_coef.real(next_lambda) > 0,
-                               "epsilon and lambda must remain positive in the selected quantization formats");
+      const bool positive_quantized = (next_state.real(next_epsilon) > 0) && (next_coef.real(next_lambda) > 0);
+      require_arg(positive_quantized, "epsilon and lambda must remain positive in the selected quantization formats");
     }
-    const bool restart =
-      next_epsilon != epsilon || next_data.bits() != data_quantizer.bits() ||
-      next_data.fractional_bits() != data_quantizer.fractional_bits() || next_coef.bits() != coef_quantizer.bits() ||
-      next_coef.fractional_bits() != coef_quantizer.fractional_bits() || next_state.bits() != state_quantizer.bits() ||
-      next_state.fractional_bits() != state_quantizer.fractional_bits();
+
+    const bool quantizer_changed = (next_data != data_quantizer) || (next_coef != coef_quantizer) || (next_state != state_quantizer);
+    const bool restart = (next_epsilon != epsilon) || quantizer_changed;
+
     this->apply_step_params(common);
     lambda = next_lambda;
     epsilon = next_epsilon;
@@ -108,6 +111,7 @@ public:
     coef_quantizer = next_coef;
     state_quantizer = next_state;
     check_history = next_history;
+
     if (restart && this->n_weights != 0) {
       reset();
     }
@@ -115,43 +119,45 @@ public:
 
   json get_hyperparams() const override {
     json result = {
-      {"otype", type_name},
-      {"lambda", lambda},
-      {"epsilon", epsilon},
-      {"eps", this->eps},
-      {"check_history", check_history},
-      {"n_weights", this->n_weights},
+        {"otype", type_name},
+        {"lambda", lambda},
+        {"epsilon", epsilon},
+        {"eps", this->eps},
+        {"check_history", check_history},
+        {"n_weights", this->n_weights},
     };
     if (method == Method::Quantized) {
-      result.update({{"data_bits", data_quantizer.bits()},
-                     {"data_frac_bits", data_quantizer.fractional_bits()},
-                     {"coef_bits", coef_quantizer.bits()},
-                     {"coef_frac_bits", coef_quantizer.fractional_bits()},
-                     {"state_bits", state_quantizer.bits()},
-                     {"state_frac_bits", state_quantizer.fractional_bits()}});
+      result.update({
+          {"data_bits", data_quantizer.bits()},
+          {"data_frac_bits", data_quantizer.fractional_bits()},
+          {"coef_bits", coef_quantizer.bits()},
+          {"coef_frac_bits", coef_quantizer.fractional_bits()},
+          {"state_bits", state_quantizer.bits()},
+          {"state_frac_bits", state_quantizer.fractional_bits()},
+      });
     }
     return result;
   }
 
-  const RealVec& get_lattice_weights() const {
+  const RealVec &get_lattice_weights() const {
     if (method == Method::Normalized) {
       throw std::logic_error("normalized lattice uses normalized joint correlations, not unnormalized v weights");
     }
     return lattice_weights;
   }
 
-  const RealVec& get_normalized_joint_correlations() const {
+  const RealVec &get_normalized_joint_correlations() const {
     if (method != Method::Normalized) {
       throw std::logic_error("normalized joint correlations are available only in normalized lattice RLS");
     }
     return delta_d;
   }
 
-  const RealVec& get_forward_reflection() const {
+  const RealVec &get_forward_reflection() const {
     return forward_reflection;
   }
 
-  const RealVec& get_backward_reflection() const {
+  const RealVec &get_backward_reflection() const {
     return backward_reflection;
   }
 
@@ -176,34 +182,34 @@ protected:
     Quantized,
   };
 
-  LatticeRLSOptimizer(const json& params, Method method, std::string name)
+  LatticeRLSOptimizer(const json &params, Method method, std::string name)
       : method(method), type_name(std::move(name)) {
     update_hyperparams(params);
   }
 
   json save_state() const override {
     return {
-      {"delta", adaptive_detail::matrix_json(delta)},
-      {"delta_d", adaptive_detail::matrix_json(delta_d)},
-      {"xi_f", adaptive_detail::matrix_json(xi_f)},
-      {"xi_b", adaptive_detail::matrix_json(xi_b)},
-      {"xi_b_previous", adaptive_detail::matrix_json(xi_b_previous)},
-      {"gamma", adaptive_detail::matrix_json(gamma)},
-      {"backward_error", adaptive_detail::matrix_json(backward_error)},
-      {"forward_reflection", adaptive_detail::matrix_json(forward_reflection)},
-      {"backward_reflection", adaptive_detail::matrix_json(backward_reflection)},
-      {"lattice_weights", adaptive_detail::matrix_json(lattice_weights)},
-      {"backward_basis", adaptive_detail::matrix_json(backward_basis)},
-      {"previous_input", adaptive_detail::matrix_json(previous_input)},
-      {"sigma_x2", sigma_x2},
-      {"sigma_d2", sigma_d2},
-      {"native_error", native_error},
-      {"normalized_error", normalized_error},
-      {"posterior_error", posterior_error},
+        {"delta", adaptive_detail::matrix_json(delta)},
+        {"delta_d", adaptive_detail::matrix_json(delta_d)},
+        {"xi_f", adaptive_detail::matrix_json(xi_f)},
+        {"xi_b", adaptive_detail::matrix_json(xi_b)},
+        {"xi_b_previous", adaptive_detail::matrix_json(xi_b_previous)},
+        {"gamma", adaptive_detail::matrix_json(gamma)},
+        {"backward_error", adaptive_detail::matrix_json(backward_error)},
+        {"forward_reflection", adaptive_detail::matrix_json(forward_reflection)},
+        {"backward_reflection", adaptive_detail::matrix_json(backward_reflection)},
+        {"lattice_weights", adaptive_detail::matrix_json(lattice_weights)},
+        {"backward_basis", adaptive_detail::matrix_json(backward_basis)},
+        {"previous_input", adaptive_detail::matrix_json(previous_input)},
+        {"sigma_x2", sigma_x2},
+        {"sigma_d2", sigma_d2},
+        {"native_error", native_error},
+        {"normalized_error", normalized_error},
+        {"posterior_error", posterior_error},
     };
   }
 
-  void restore_state(const json& saved) override {
+  void restore_state(const json &saved) override {
     const Eigen::Index count = this->n_weights;
     delta = adaptive_detail::matrix_value<RealVec>(saved.at("delta"), count, 1);
     delta_d = adaptive_detail::matrix_value<RealVec>(saved.at("delta_d"), count, 1);
@@ -222,26 +228,28 @@ protected:
     native_error = adaptive_detail::real_param(saved, "native_error", RealT(0));
     normalized_error = adaptive_detail::real_param(saved, "normalized_error", RealT(0));
     posterior_error = adaptive_detail::real_param(saved, "posterior_error", RealT(0));
-    adaptive_detail::require(sigma_x2 > 0 && sigma_d2 > 0, "normalized checkpoint energies must be positive");
+
+    require_arg(sigma_x2 > 0 && sigma_d2 > 0, "normalized checkpoint energies must be positive");
   }
 
 private:
   RealT qd(RealT value) const {
-    return method == Method::Quantized ? data_quantizer.real(value) : value;
+    return (method == Method::Quantized) ? data_quantizer.real(value) : value;
   }
 
   RealT qc(RealT value) const {
-    return method == Method::Quantized ? coef_quantizer.real(value) : value;
+    return (method == Method::Quantized) ? coef_quantizer.real(value) : value;
   }
 
   RealT qs(RealT value) const {
-    return method == Method::Quantized ? state_quantizer.real(value) : value;
+    return (method == Method::Quantized) ? state_quantizer.real(value) : value;
   }
 
   RealT positive(RealT value, bool coefficient = false) const {
     RealT guard = this->eps;
     if (method == Method::Quantized) {
-      guard = std::max(guard, coefficient ? coef_quantizer.lsb() : state_quantizer.lsb());
+      const RealT q_lsb = coefficient ? coef_quantizer.lsb() : state_quantizer.lsb();
+      guard = std::max(guard, q_lsb);
     }
     return std::max(value, guard);
   }
@@ -250,11 +258,13 @@ private:
     return std::sqrt(std::max(RealT(1) - value * value, this->eps));
   }
 
-  RealVec direct_coefficients(const RealVec& kf, const RealVec& kb, const RealVec& feedforward) {
+  RealVec direct_coefficients(const RealVec &kf, const RealVec &kb, const RealVec &feedforward) {
     const Eigen::Index count = this->n_weights;
     RealMat forward = RealMat::Zero(count + 1, count + 1);
     RealMat backward = RealMat::Zero(count + 1, count + 1);
-    forward(0, 0) = backward(0, 0) = RealT(1);
+    forward(0, 0) = RealT(1);
+    backward(0, 0) = RealT(1);
+
     RealVec direct = RealVec::Zero(count + 1);
     for (Eigen::Index i = 0; i < count; ++i) {
       direct += feedforward[i] * backward.row(i).transpose();
@@ -276,14 +286,23 @@ private:
     RealVec conversion = RealVec::Ones(count + 1);
     RealVec energy_f = RealVec::Zero(count + 1);
     RealVec energy_b = energy_f;
-    RealVec correlation(count), desired_correlation(count), kf(count), kb(count), feedforward(count);
-    ef[0] = eb[0] = x;
+    RealVec correlation(count);
+    RealVec desired_correlation(count);
+    RealVec kf(count);
+    RealVec kb(count);
+    RealVec feedforward(count);
+
+    ef[0] = x;
+    eb[0] = x;
     error[0] = desired;
-    energy_f[0] = energy_b[0] = qs(x * x + lam * xi_f[0]);
+    const RealT init_energy = qs(x * x + lam * xi_f[0]);
+    energy_f[0] = init_energy;
+    energy_b[0] = init_energy;
 
     for (Eigen::Index i = 0; i < count; ++i) {
       const RealT old_gamma = positive(gamma[i], true);
       const RealT current_gamma = positive(conversion[i], true);
+
       if (method == Method::Prior) {
         correlation[i] = lam * delta[i] + old_gamma * backward_error[i] * ef[i];
         conversion[i + 1] = conversion[i] - current_gamma * current_gamma * eb[i] * eb[i] / positive(energy_b[i]);
@@ -298,10 +317,12 @@ private:
         const RealT prediction = backward_error[i] * ef[i] / old_gamma;
         correlation[i] = qs(lam * delta[i] + prediction);
         conversion[i + 1] = qc(conversion[i] - eb[i] * eb[i] / positive(energy_b[i]));
+
         if (method == Method::ErrorFeedback) {
-          kf[i] = gamma[i + 1] / old_gamma * (forward_reflection[i] + prediction / (lam * positive(xi_b_previous[i])));
-          kb[i] = conversion[i + 1] / old_gamma * (backward_reflection[i] + prediction / (lam * positive(xi_f[i])));
-          feedforward[i] = conversion[i + 1] / current_gamma *
+          kf[i] =
+              (gamma[i + 1] / old_gamma) * (forward_reflection[i] + prediction / (lam * positive(xi_b_previous[i])));
+          kb[i] = (conversion[i + 1] / old_gamma) * (backward_reflection[i] + prediction / (lam * positive(xi_f[i])));
+          feedforward[i] = (conversion[i + 1] / current_gamma) *
                            (lattice_weights[i] + error[i] * eb[i] / (current_gamma * lam * positive(xi_b[i])));
           desired_correlation[i] = RealT(0);
         } else {
@@ -310,17 +331,20 @@ private:
           desired_correlation[i] = qs(lam * delta_d[i] + eb[i] * error[i] / current_gamma);
           feedforward[i] = qc(desired_correlation[i] / positive(energy_b[i]));
         }
+
         eb[i + 1] = qd(backward_error[i] - kb[i] * ef[i]);
         ef[i + 1] = qd(ef[i] - kf[i] * backward_error[i]);
         error[i + 1] = qd(error[i] - feedforward[i] * eb[i]);
       }
+
       energy_f[i + 1] = qs(energy_f[i] - correlation[i] * kf[i]);
       energy_b[i + 1] = qs(xi_b[i] - correlation[i] * kb[i]);
     }
 
     native_error = error[count];
-    posterior_error = method == Method::Prior ? native_error * conversion[count] : native_error;
+    posterior_error = (method == Method::Prior) ? (native_error * conversion[count]) : native_error;
     RealVec direct = direct_coefficients(kf, kb, feedforward);
+
     delta = correlation;
     delta_d = desired_correlation;
     xi_b_previous = xi_b;
@@ -340,16 +364,22 @@ private:
     sigma_d2 = lambda * sigma_d2 + desired * desired;
     const RealT sigma_x = std::sqrt(positive(sigma_x2));
     const RealT sigma_d = std::sqrt(positive(sigma_d2));
+
     RealVec ef = RealVec::Zero(count + 1);
     RealVec eb = ef;
     RealVec error = ef;
-    RealVec correlation(count), desired_correlation(count);
+    RealVec correlation(count);
+    RealVec desired_correlation(count);
     RealMat forward = RealMat::Zero(count + 1, count + 1);
     RealMat backward = forward;
     RealVec direct = RealVec::Zero(count + 1);
-    ef[0] = eb[0] = x / sigma_x;
+
+    ef[0] = x / sigma_x;
+    eb[0] = ef[0];
     error[0] = desired / sigma_d;
-    forward(0, 0) = backward(0, 0) = 1 / sigma_x;
+    forward(0, 0) = RealT(1) / sigma_x;
+    backward(0, 0) = forward(0, 0);
+
     RealT residual_energy = sigma_d2;
     RealT conversion = RealT(1);
 
@@ -357,9 +387,10 @@ private:
       const RealT root_previous = root_complement(backward_error[i]);
       const RealT root_forward = root_complement(ef[i]);
       correlation[i] = delta[i] * root_previous * root_forward + backward_error[i] * ef[i];
+
       const RealT root_delta = root_complement(correlation[i]);
-      const RealT eta_f = 1 / (root_delta * root_previous);
-      const RealT eta_b = 1 / (root_delta * root_forward);
+      const RealT eta_f = RealT(1) / (root_delta * root_previous);
+      const RealT eta_b = RealT(1) / (root_delta * root_forward);
       eb[i + 1] = eta_b * (backward_error[i] - correlation[i] * ef[i]);
       ef[i + 1] = eta_f * (ef[i] - correlation[i] * backward_error[i]);
 
@@ -371,15 +402,19 @@ private:
       const RealT root_backward = root_complement(eb[i]);
       desired_correlation[i] = delta_d[i] * root_backward * root_complement(error[i]) + error[i] * eb[i];
       const RealT root_desired = root_complement(desired_correlation[i]);
-      const RealT eta_d = 1 / (root_backward * root_desired);
+      const RealT eta_d = RealT(1) / (root_backward * root_desired);
       error[i + 1] = eta_d * (error[i] - desired_correlation[i] * eb[i]);
       direct = (eta_d * (direct + desired_correlation[i] * backward.row(i).transpose())).eval();
       residual_energy *= root_desired * root_desired;
       conversion *= root_backward * root_backward;
     }
-    normalized_error = native_error = error[count];
-    posterior_error = native_error * std::sqrt(std::max(residual_energy * conversion, this->eps));
-    direct *= std::sqrt(std::max(residual_energy * conversion, this->eps));
+
+    normalized_error = error[count];
+    native_error = normalized_error;
+    const RealT scale = std::sqrt(std::max(residual_energy * conversion, this->eps));
+    posterior_error = native_error * scale;
+    direct *= scale;
+
     delta = correlation;
     delta_d = desired_correlation;
     backward_error = eb;
@@ -419,9 +454,8 @@ class NormalizedLatticeRLSOptimizer : public LatticeRLSOptimizer<SampleT, CoeffT
 public:
   using Base = LatticeRLSOptimizer<SampleT, CoeffT, WorkT>;
 
-  explicit NormalizedLatticeRLSOptimizer(const json& params = json::object())
-      : Base(params, Base::Method::Normalized, "normalized_lattice_rls") {
-  }
+  explicit NormalizedLatticeRLSOptimizer(const json &params = json::object())
+      : Base(params, Base::Method::Normalized, "normalized_lattice_rls") {}
 };
 
 template <typename SampleT, typename CoeffT = SampleT, typename WorkT = SampleT>
@@ -429,9 +463,8 @@ class ErrorFeedbackLatticeRLSOptimizer : public LatticeRLSOptimizer<SampleT, Coe
 public:
   using Base = LatticeRLSOptimizer<SampleT, CoeffT, WorkT>;
 
-  explicit ErrorFeedbackLatticeRLSOptimizer(const json& params = json::object())
-      : Base(params, Base::Method::ErrorFeedback, "error_feedback_lattice_rls") {
-  }
+  explicit ErrorFeedbackLatticeRLSOptimizer(const json &params = json::object())
+      : Base(params, Base::Method::ErrorFeedback, "error_feedback_lattice_rls") {}
 };
 
 template <typename SampleT, typename CoeffT = SampleT, typename WorkT = SampleT>
@@ -439,9 +472,8 @@ class APrioriLatticeRLSOptimizer : public LatticeRLSOptimizer<SampleT, CoeffT, W
 public:
   using Base = LatticeRLSOptimizer<SampleT, CoeffT, WorkT>;
 
-  explicit APrioriLatticeRLSOptimizer(const json& params = json::object())
-      : Base(params, Base::Method::Prior, "apriori_lattice_rls") {
-  }
+  explicit APrioriLatticeRLSOptimizer(const json &params = json::object())
+      : Base(params, Base::Method::Prior, "apriori_lattice_rls") {}
 };
 
 template <typename SampleT, typename CoeffT = SampleT, typename WorkT = SampleT>
@@ -449,9 +481,8 @@ class QuantizedLatticeRLSOptimizer : public LatticeRLSOptimizer<SampleT, CoeffT,
 public:
   using Base = LatticeRLSOptimizer<SampleT, CoeffT, WorkT>;
 
-  explicit QuantizedLatticeRLSOptimizer(const json& params = json::object())
-      : Base(params, Base::Method::Quantized, "quantized_lattice_rls") {
-  }
+  explicit QuantizedLatticeRLSOptimizer(const json &params = json::object())
+      : Base(params, Base::Method::Quantized, "quantized_lattice_rls") {}
 };
 
 } // namespace adptsysc

@@ -11,9 +11,9 @@ TEST(AdaptiveStream, FloatingLatticeFormsExportConsistentPhysicalCoefficients) {
   ErrorFeedbackLatticeRLSOptimizer<double> feedback;
   APrioriLatticeRLSOptimizer<double> prior;
   NormalizedLatticeRLSOptimizer<double> normalized;
-  std::vector<AdaptiveOptimizer<double>*> models{&posterior, &feedback, &prior, &normalized};
+  std::vector<AdaptiveOptimizer<double> *> models{&posterior, &feedback, &prior, &normalized};
   std::vector<Eigen::VectorXd> weights(4, Eigen::VectorXd::Zero(3));
-  for (auto* model : models) {
+  for (auto *model : models) {
     model->allocate(3);
   }
   Eigen::VectorXd regressor = Eigen::VectorXd::Zero(3);
@@ -37,7 +37,7 @@ TEST(AdaptiveStream, FloatingLatticeFormsExportConsistentPhysicalCoefficients) {
     EXPECT_NEAR(prior.get_lattice_error(), expected_prior, 2e-8);
     EXPECT_NEAR(normalized.get_posterior_error(), posterior.get_posterior_error(), 2e-8);
   }
-  for (const auto& value : weights) {
+  for (const auto &value : weights) {
     EXPECT_LT((value - reference).norm(), 0.005);
   }
 }
@@ -170,12 +170,12 @@ TEST(AdaptiveStream, FdafBlockTrainingUsesTheInjectedBackend) {
     int inverse_calls = 0;
     Eigen::FFT<double> fft;
 
-    void get_cmplxfft(std::vector<std::complex<double>>& input, std::vector<std::complex<double>>& output) {
+    void get_cmplxfft(std::vector<std::complex<double>> &input, std::vector<std::complex<double>> &output) {
       ++forward_calls;
       fft.fwd(output, input);
     }
 
-    void get_cmplxifft(std::vector<std::complex<double>>& input, std::vector<std::complex<double>>& output) {
+    void get_cmplxifft(std::vector<std::complex<double>> &input, std::vector<std::complex<double>> &output) {
       ++inverse_calls;
       fft.inv(output, input);
     }

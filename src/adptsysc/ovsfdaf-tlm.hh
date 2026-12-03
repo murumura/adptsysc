@@ -19,8 +19,7 @@ template <typename E>
 struct Context;
 
 template <typename E>
-class OverlapSaveFdafTLM : public ObjectWithMutableHyperparams,
-                           public sc_core::sc_module {
+class OverlapSaveFdafTLM : public ObjectWithMutableHyperparams, public sc_core::sc_module {
 public:
   using T = typename E::Eval_T;
   using CxT = std::complex<T>;
@@ -44,50 +43,43 @@ public:
     std::string error;
   };
 
-  static std::unique_ptr<OverlapSaveFdafTLM<E>>
-  create(Context<E>& ctx, sc_core::sc_module_name name,
-         std::size_t filter_ncoeff, const T* filter_initptr = nullptr);
+  static std::unique_ptr<OverlapSaveFdafTLM<E>> create(Context<E> &ctx, sc_core::sc_module_name name,
+                                                       std::size_t filter_ncoeff, const T *filter_initptr = nullptr);
 
-  static bool run_testbench(Context<E>& ctx);
+  static bool run_testbench(Context<E> &ctx);
 
   tlm_utils::simple_target_socket<OverlapSaveFdafTLM> targ_socket{"targ_socket"};
 
-  void update_hyperparams(const json& params) override;
+  void update_hyperparams(const json &params) override;
   json get_hyperparams() const override;
 
-  void allocate_state(Context<E>& ctx);
-  void state_reset(Context<E>& ctx);
+  void allocate_state(Context<E> &ctx);
+  void state_reset(Context<E> &ctx);
 
-  json serialize(Context<E>& ctx) const;
-  void deserialize(Context<E>& ctx, const json& data);
+  json serialize(Context<E> &ctx) const;
+  void deserialize(Context<E> &ctx, const json &data);
 
-  void dump_state(Context<E>& ctx,
-                  const std::string& desc = "") const;
+  void dump_state(Context<E> &ctx, const std::string &desc = "") const;
 
-  void process_block(const std::vector<T>& x_in,
-                     const std::vector<T>& d_in,
-                     std::vector<T>& y_out,
-                     std::vector<T>& e_out,
-                     bool train = true);
+  void process_block(const std::vector<T> &x_in, const std::vector<T> &d_in, std::vector<T> &y_out,
+                     std::vector<T> &e_out, bool train = true);
 
   std::vector<T> get_time_weights() const;
 
   ~OverlapSaveFdafTLM() override = default;
 
 protected:
-  OverlapSaveFdafTLM(sc_core::sc_module_name name,
-                     Context<E>& ctx,
-                     std::size_t filter_ncoeff,
-                     const T* filter_initptr = nullptr);
+  OverlapSaveFdafTLM(sc_core::sc_module_name name, Context<E> &ctx, std::size_t filter_ncoeff,
+                     const T *filter_initptr = nullptr);
 
-  void b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time& delay);
-  bool get_direct_mem_ptr(tlm::tlm_generic_payload& trans, tlm::tlm_dmi& dmi_data);
-  unsigned int transport_dbg(tlm::tlm_generic_payload& trans);
+  void b_transport(tlm::tlm_generic_payload &trans, sc_core::sc_time &delay);
+  bool get_direct_mem_ptr(tlm::tlm_generic_payload &trans, tlm::tlm_dmi &dmi_data);
+  unsigned int transport_dbg(tlm::tlm_generic_payload &trans);
 
 private:
   void validate_config() const;
-  void forward_fft(const std::vector<CxT>& in, std::vector<CxT>& out) const;
-  void inverse_fft(const std::vector<CxT>& in, std::vector<CxT>& out) const;
+  void forward_fft(const std::vector<CxT> &in, std::vector<CxT> &out) const;
+  void inverse_fft(const std::vector<CxT> &in, std::vector<CxT> &out) const;
   void reset_filter_state();
   void constrain_weights();
 
@@ -135,4 +127,4 @@ private:
   bool is_init = false;
 };
 
-}  // namespace adptsysc
+} // namespace adptsysc

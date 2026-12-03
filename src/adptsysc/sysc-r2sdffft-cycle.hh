@@ -35,11 +35,15 @@ public:
   sc_core::sc_vector<sc_core::sc_out<bool>> twiddle_enable;
   sc_core::sc_vector<sc_core::sc_out<AddrT>> twiddle_addr;
 
-  R2SdfCtrlCycle(sc_core::sc_module_name name,
-                 std::size_t fft_size, FFTFlowMode flow_mode);
+  R2SdfCtrlCycle(sc_core::sc_module_name name, std::size_t fft_size, FFTFlowMode flow_mode);
 
-  std::size_t get_fftsize() const { return fft_size; }
-  unsigned get_nstages() const { return nstages; }
+  std::size_t get_fftsize() const {
+    return fft_size;
+  }
+
+  unsigned get_nstages() const {
+    return nstages;
+  }
 
 private:
   std::size_t fft_size = 0;
@@ -83,14 +87,17 @@ public:
   sc_core::sc_out<T> y1_re{"y1_re"};
   sc_core::sc_out<T> y1_im{"y1_im"};
 
+  explicit R2SdfStageCycle(sc_core::sc_module_name name, FFTFixedArithmetic<E> *arithmetic = nullptr);
 
-  explicit R2SdfStageCycle(sc_core::sc_module_name name, FFTFixedArithmetic<E>* arithmetic = nullptr);
-  void set_stage(unsigned p) { stage_index = p; }
+  void set_stage(unsigned p) {
+    stage_index = p;
+  }
 
 private:
   FFTFixedArithmetic<E> local_arithmetic{E::fft_size};
-  FFTFixedArithmetic<E>* arithmetic;
+  FFTFixedArithmetic<E> *arithmetic;
   unsigned stage_index = 0;
+
   struct Pair {
     T y0_re{};
     T y0_im{};
@@ -99,22 +106,13 @@ private:
   };
 
   static constexpr unsigned base_latency();
-  Pair butterfly(const T& ar,
-                 const T& ai,
-                 const T& br,
-                 const T& bi,
-                 const T& wr,
-                 const T& wi,
-                 bool use_twiddle,
-                 bool dit_mode,
-                 bool inverse,
-                 bool scale_half);
+  Pair butterfly(const T &ar, const T &ai, const T &br, const T &bi, const T &wr, const T &wi, bool use_twiddle,
+                 bool dit_mode, bool inverse, bool scale_half);
   void run();
 };
 
 template <typename E>
-class R2SdfFFTCycle : public ObjectWithMutableHyperparams,
-                      public sc_core::sc_module {
+class R2SdfFFTCycle : public ObjectWithMutableHyperparams, public sc_core::sc_module {
 public:
   using T = typename E::Fxpt_T;
   using EvalT = typename E::Eval_T;
@@ -143,28 +141,34 @@ public:
   sc_core::sc_out<bool> out_last{"out_last"};
   sc_core::sc_out<bool> busy{"busy"};
 
-
   static std::unique_ptr<R2SdfFFTCycle<E>>
-  create(Context<E>& ctx,
-         sc_core::sc_module_name name,
-         std::size_t fft_size = E::fft_size,
+  create(Context<E> &ctx, sc_core::sc_module_name name, std::size_t fft_size = E::fft_size,
          FFTFlowMode flow_mode = E::use_dit ? FFTFlowMode::DIT : FFTFlowMode::DIF);
 
-  static bool run_testbench(Context<E>& ctx);
+  static bool run_testbench(Context<E> &ctx);
 
-  R2SdfFFTCycle(Context<E>& ctx, sc_core::sc_module_name name,
-                std::size_t fft_size, FFTFlowMode flow_mode);
+  R2SdfFFTCycle(Context<E> &ctx, sc_core::sc_module_name name, std::size_t fft_size, FFTFlowMode flow_mode);
 
-  std::size_t get_fftsize() const { return fft_size; }
-  unsigned get_nstages() const { return nstages; }
+  std::size_t get_fftsize() const {
+    return fft_size;
+  }
 
-  void update_hyperparams(const json& params) override;
+  unsigned get_nstages() const {
+    return nstages;
+  }
+
+  void update_hyperparams(const json &params) override;
   json get_hyperparams() const override;
-  json get_wordlength_report() const { return arithmetic.report(); }
+
+  json get_wordlength_report() const {
+    return arithmetic.report();
+  }
+
   json plan_wordlength(double input_component_bound, bool inverse = false) const {
     return arithmetic.plan(input_component_bound, flow_mode, inverse, scale_each_stage);
   }
-  void trace_waveform(sc_core::sc_trace_file* waveform) const;
+
+  void trace_waveform(sc_core::sc_trace_file *waveform) const;
 
 private:
   enum class State {
@@ -177,7 +181,7 @@ private:
     OUTPUT,
   };
 
-  Context<E>& ctx;
+  Context<E> &ctx;
   std::size_t fft_size = 0;
   unsigned nstages = 0;
   FFTFlowMode flow_mode = FFTFlowMode::DIT;
@@ -231,4 +235,4 @@ private:
   void run();
 };
 
-}  // namespace adptsysc
+} // namespace adptsysc

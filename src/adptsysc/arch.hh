@@ -1,4 +1,5 @@
 #pragma once
+#include <adptsysc/common.hh>
 #include <sysc/datatypes/fx/sc_fixed.h>
 #include <cstddef>
 #include <concepts>
@@ -20,11 +21,10 @@ struct LMSArch {
   // Algorithm config
   static constexpr bool normalized = false;
   static constexpr bool sign_error = false;
-  static constexpr bool sign_data  = false;
+  static constexpr bool sign_data = false;
 
   // Step-size config
   static constexpr float mu_default = 0.01f;
-
 };
 
 struct OlsConvAlgo {
@@ -37,7 +37,7 @@ struct OlsConvAlgo {
   // Core config
   static constexpr std::size_t max_filter_len = 4096;
   static constexpr bool use_overlap_save = true;
-  static constexpr bool use_overlap_add  = false;
+  static constexpr bool use_overlap_add = false;
 
   // FFT config
   static constexpr std::size_t fft_radix = 2;
@@ -49,7 +49,9 @@ struct OlsConvAlgo {
 };
 
 // Forward declarations
-template<typename E> class SyscMemory;
+template <typename E>
+class SyscMemory;
+
 struct SyscMemArch {
   static constexpr std::string_view name = "syscmem";
   static constexpr bool debug = true;
@@ -60,10 +62,11 @@ struct SyscMemArch {
   using Eval_T = int;
   using Fxpt_T = sc_dt::sc_fixed<16, 12>;
   using Impl_T = SyscMemory<SyscMemArch>;
-  static constexpr bool support_rdwr_delay  = true;
+  static constexpr bool support_rdwr_delay = true;
 };
 
-template<typename E> class R2SdfFFTTLM;
+template <typename E>
+class R2SdfFFTTLM;
 
 struct R2SdfFFTTLMArch {
   static constexpr std::string_view name = "r2sdf_fft_tlm";
@@ -77,13 +80,13 @@ struct R2SdfFFTTLMArch {
   static constexpr int fx_frac_bits = fx_word_bits - fx_integer_bits;
   static constexpr bool fx_signed = true;
   using Impl_T = R2SdfFFTTLM<R2SdfFFTTLMArch>;
-  
+
   static constexpr std::size_t fft_size = 32;
 
   static constexpr bool use_dit = true;
 
   // FFT/IFFT support
-  static constexpr bool support_fft  = true;
+  static constexpr bool support_fft = true;
   static constexpr bool support_ifft = true;
 
   // Scaling convention:
@@ -96,14 +99,16 @@ struct R2SdfFFTTLMArch {
 
   // Timing model
   static constexpr unsigned butterfly_latency = 1;
-  static constexpr unsigned twiddle_latency   = 1;
-  static constexpr unsigned memory_latency    = 1;
-  static constexpr unsigned cmplxmul_latency  = 1;
+  static constexpr unsigned twiddle_latency = 1;
+  static constexpr unsigned memory_latency = 1;
+  static constexpr unsigned cmplxmul_latency = 1;
 
   static constexpr bool support_rdwr_delay = true;
 };
 
-template<typename E> class SyscMemoryCycle;
+template <typename E>
+class SyscMemoryCycle;
+
 struct SyscMemoryCycleArch {
   static constexpr std::string_view name = "syscmem_cycle";
   static constexpr bool debug = true;
@@ -119,7 +124,9 @@ struct SyscMemoryCycleArch {
   using Impl_T = SyscMemoryCycle<SyscMemoryCycleArch>;
 };
 
-template<typename E> class R2SdfFFTCycle;
+template <typename E>
+class R2SdfFFTCycle;
+
 struct R2SdfFFTCycleArch {
   static constexpr std::string_view name = "r2sdf_fft_cycle";
   static constexpr bool debug = true;
@@ -146,7 +153,9 @@ struct R2SdfFFTCycleArch {
   static constexpr unsigned memory_latency = 1;
 };
 
-template<typename E> class OverlapSaveFdafCycle;
+template <typename E>
+class OverlapSaveFdafCycle;
+
 struct OverlapSaveFdafCycleArch {
   static constexpr std::string_view name = "overlap_save_fdaf_cycle";
   static constexpr bool debug = true;
@@ -197,13 +206,6 @@ struct OverlapSaveFdafTLMArch {
 };
 */
 
-constexpr unsigned ceil_log2(std::size_t value) {
-  unsigned bits = 0;
-  std::size_t n = value > 1 ? value - 1 : 0;
-  while (n != 0) { ++bits; n >>= 1; }
-  return bits;
-}
-
 // WBCIC input Q format is the only datapath format fixed at compile time.
 // Runtime internal stage widths and pruning are in WbCicQuantConfig<E> (engine.hh).
 template <int InputW = 16, int InputI = 12, std::size_t M = 16, std::size_t K = 4, int B = 0>
@@ -213,15 +215,15 @@ struct WbCicParams {
   static_assert(B >= -2 && B <= 16);
 
   static constexpr std::size_t m = M;
-  static constexpr std::size_t k = K;  // CIC stages; Fig. 3(b)'s k = sharpening_k.
+  static constexpr std::size_t k = K; // CIC stages; Fig. 3(b)'s k = sharpening_k.
   static constexpr std::size_t sharpening_k = K / 2;
-  static constexpr int  b = B;
-  static constexpr int  input_word_bits = InputW;
-  static constexpr int  input_integer_bits = InputI;
-  static constexpr int  input_frac_bits = InputW - InputI;
-  static constexpr int  fx_word_bits = input_word_bits;  // IO compatibility only.
-  static constexpr int  fx_integer_bits = input_integer_bits;
-  static constexpr int  fx_frac_bits = input_frac_bits;
+  static constexpr int b = B;
+  static constexpr int input_word_bits = InputW;
+  static constexpr int input_integer_bits = InputI;
+  static constexpr int input_frac_bits = InputW - InputI;
+  static constexpr int fx_word_bits = input_word_bits; // IO compatibility only.
+  static constexpr int fx_integer_bits = input_integer_bits;
+  static constexpr int fx_frac_bits = input_frac_bits;
   static constexpr bool fx_signed = true;
 
   static constexpr int cic_full_bits = InputW + static_cast<int>(K * ceil_log2(M));
@@ -234,10 +236,14 @@ struct WbCicParams {
   static constexpr double fs_in = 91.392e6;
 };
 
-template <typename E> class WbCicDecimatorTLM;
-template <typename E> class WbCicInterpolatorTLM;
-template <typename E> class WbCicDecimatorCycle;
-template <typename E> class WbCicInterpolatorCycle;
+template <typename E>
+class WbCicDecimatorTLM;
+template <typename E>
+class WbCicInterpolatorTLM;
+template <typename E>
+class WbCicDecimatorCycle;
+template <typename E>
+class WbCicInterpolatorCycle;
 
 struct WidebandCicDecimatorTLMArch : WbCicParams<16, 12, 16, 4, 0> {
   static constexpr std::string_view name = "wideband_cic_decimator_tlm";
@@ -280,8 +286,11 @@ struct WidebandCicInterpolatorCycleArch : WbCicParams<16, 12, 16, 4, 0> {
 };
 
 // Standalone engine test target; does not construct TLM sockets or clocked modules.
-template <typename E> class WbCicDeciEngine;
-template <typename E> class WbCicInterpEngine;
+template <typename E>
+class WbCicDeciEngine;
+template <typename E>
+class WbCicInterpEngine;
+
 struct WbCicDeciArch : WbCicParams<16, 12, 16, 4, 0> {
   static constexpr std::string_view name = "wideband_cic_decimator_engine";
   static constexpr bool debug = true;
@@ -305,11 +314,9 @@ struct WbCicInterpArch : WbCicParams<16, 12, 16, 4, 0> {
   using Impl_T = WbCicInterpEngine<WbCicInterpArch>;
 };
 
-
 // SRRC time scale (Rho) and interface interpolation factor (L) are independent.
 // The default is a 20-chip pulse with both endpoints stored: 20*15+1 taps.
-template <int InputW = 8, int CoeffW = 11, std::size_t Rho = 15,
-          std::size_t L = Rho, std::size_t Ntaps = 20 * Rho + 1>
+template <int InputW = 8, int CoeffW = 11, std::size_t Rho = 15, std::size_t L = Rho, std::size_t Ntaps = 20 * Rho + 1>
 struct PulseShapeSrrcParams {
   static_assert(InputW >= 1 && InputW <= 32);
   static_assert(CoeffW >= 2 && CoeffW <= 31 && InputW + CoeffW <= 63);
@@ -327,9 +334,9 @@ struct PulseShapeSrrcParams {
   static constexpr int input_frac_bits = 0;
   static constexpr int coeff_word_bits = CoeffW;
   static constexpr int accum_word_bits = 0;  // 0: exact signed-input bounds.
-  static constexpr int output_word_bits = 0;       // 0: follow accumulator width.
+  static constexpr int output_word_bits = 0; // 0: follow accumulator width.
   static constexpr int output_shift = 0;
-  static constexpr unsigned output_latency = 1;   // Alignment metadata for a future cycle wrapper.
+  static constexpr unsigned output_latency = 1; // Alignment metadata for a future cycle wrapper.
   static constexpr bool saturate_output = true;
   static constexpr int fx_word_bits = input_word_bits;
   static constexpr int fx_integer_bits = input_integer_bits;
@@ -345,10 +352,14 @@ struct PulseShapeSrrcParams {
   using Fxpt_T = Input_T;
 };
 
-template <typename E> class PulseShapingSrrcModel;
-template <typename E> class PulseShapingSrrcFixedModel;
-template <typename E> class PulseShapingSrrcCycle;
-template <typename E> class PulseShapingSrrcTLM;
+template <typename E>
+class PulseShapingSrrcModel;
+template <typename E>
+class PulseShapingSrrcFixedModel;
+template <typename E>
+class PulseShapingSrrcCycle;
+template <typename E>
+class PulseShapingSrrcTLM;
 
 struct PulseShapeSrrcSharedArch : PulseShapeSrrcParams<> {
   static constexpr std::string_view name = "pulse_shaping_srrc_model";
@@ -375,12 +386,19 @@ struct PulseShapeSrrcTLMArch : PulseShapeSrrcParams<> {
   using Impl_T = PulseShapingSrrcTLM<PulseShapeSrrcTLMArch>;
 };
 
-template <typename E> concept support_rdwr_delay   = requires { E::support_rdwr_delay; };
-template <typename E> concept have_impltype        = requires { typename E::Impl_T; };
-template <typename E> concept need_rom             = requires { E::need_rom; };
-template <typename E> concept is_base              = E::is_base;
-template <typename E> concept is_interp            = E::is_interp;
-template <typename E> concept is_decim             = E::is_decim;
-template <typename E> concept need_train           = E::need_train;
+template <typename E>
+concept support_rdwr_delay = requires { E::support_rdwr_delay; };
+template <typename E>
+concept have_impltype = requires { typename E::Impl_T; };
+template <typename E>
+concept need_rom = requires { E::need_rom; };
+template <typename E>
+concept is_base = E::is_base;
+template <typename E>
+concept is_interp = E::is_interp;
+template <typename E>
+concept is_decim = E::is_decim;
+template <typename E>
+concept need_train = E::need_train;
 
-}  // namespace adptsysc
+} // namespace adptsysc
